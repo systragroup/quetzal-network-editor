@@ -1,3 +1,123 @@
+
+## [9.0.0] (2026-12-18)
+
+This major release add the Table editor, Turn editor and network indexes edition.
+There are also many more smaller features and improvement
+### Features
+
+* Turn Editor:
+    * right click on road node open a new dialog for turn restrictions 
+    * turn_restrictions keyword reserved for that. string[]
+    * show nodes with turn restriction with a red stroke. 
+
+* Table edition on bottom
+    * Can edit links attributes in a table format (instead of a dialog)
+    * Links
+    * selected rlinks
+
+* Routing 
+    * Can now snap on rnodes or rlinks
+
+ * ModelConfig 
+    * indexingMethod ('uuid' | 'int')
+    * routingMethod ('nodes'|'links')
+    * speedTimeMethod ('speed'|'time')
+    * linksDefaultValues (to set default values (ex: speed:100kmh))
+    * rlinksDefaultValues  (to set default values (ex: speed:100kmh))
+    * tripProperties (disable edition of properties when editing a link (ex: headway))
+    * hints (for links/rlinks properties)
+    * disableUturn  (for turn Editor: no uturn network wide)
+
+* Schedule trips
+    * can add multiple ttrip at once (with a headway) [#618](https://github.com/systragroup/quetzal-network-editor/issues/618)
+    
+* PT default values editions and order edition
+    * PT trip/Link properties edition (set if link or trip property)
+    * propertiesOrder diplay in dialog and table
+
+* Run Parameters:
+    * Add/Delete parameters directly in the app
+
+* RoadLinks
+    * filter with an input string 
+    * fly to (click in side pannel)
+
+* Scenario
+    * Can now select multiple scenarios and download them. (only when no scenario is loaded)
+    * Files: can rename files to add path or change the name
+        * first prefix must stay unchanged (inputs/) 
+        * extension must stay unchanged
+        * fetch files on S3 if content is null. so old file will be delete on save and new name uploaded
+
+* ECS
+    * can chose a model tag to run (revision)
+
+* Networks indexing
+    * can index with integer instead of uuid  (take nextr available index  (link_200, link_201))
+    * can change index of each links/nodes (index sill uniques). [#603](https://github.com/systragroup/quetzal-network-editor/issues/603)
+    * index prefix required (node_, link_, etc)
+    * uuid is like before (default behaviour) (link_wQpdPFQN9fBknkvozShFa4)
+
+    
+* units used to show units in editDialog. some baseUnits are hardcoded for computed field (ex: time in sec. if min provided, will compute it)
+
+### changes
+* PT
+    * remove sticky node dialog. replace with snackbar.
+    * delete pt node: merge road_link_list and anchors
+    * add pt node inline: delete road_link_list and anchors
+    * clone trip: delete road_link_list and anchors
+    * Can move very first pt point
+    * Can start a new line with a sticky node
+
+* Schedule trips
+    * creating new ttrip: startTime is the one selected. autofocus and enter on dialog.
+    * add tripId in the dialog title [#614](https://github.com/systragroup/quetzal-network-editor/issues/614)
+
+* Road
+    * init rlinks length time speed (like links)
+
+* Others:
+    * Form data (links, rlinks) not sorted alphabetically anymore. disabled not at the end neither, because order can be defined.
+    * Remove maxzoom on layers
+    * numeric sorting for  (we had 1,10,11...2,20,21...etc instead of 1,2,3...)
+        * scenarios, PT sidePanel, road sidePanel
+    * can modify inputs/modelConfig.json and export to zip. Only for local config in zip.
+    * add loading on run page while tags are fetching: cannot launch simulation
+
+### bug fixes
+* GTFS importer: uses calendar_dates.txt if calendar.txt is empty [#620](https://github.com/systragroup/quetzal-network-editor/issues/620)
+* GTFS importer: calendar date was not converted properly to an isoDate (because of timezone) [#621](https://github.com/systragroup/quetzal-network-editor/issues/621)
+* creating new line and clicking cancel was causing bug on save after.
+* export anchors (for routing) as list and not a string
+* new Trip (pt line) was failling when clicking cancel in the dialog
+* static Links: add filtering on mount
+* cap rlinks speed and time to max safe integer. mapbox has a limit of 10bytes...
+* fix delete group of rlinks
+* scroll to selected scenario when loading scenario page, and a scenario is selected
+* roadLinks _r attributes were duplicates on import (time_r => time_r_r was added)
+* Highligh line was buggy on some scenario, because there was a space in the color hex. add a  trim()
+* fix loading in scenario selection. copying (and selecting) a scenario stopped the loading before it was loaded.
+
+
+
+# Refactoring
+* improve links filtering performance and overall update
+* refactor of forms/inputs/dialog
+* add TooltipButton component
+* HighlightLink refactor
+* SidePanels, MapStore, utils, spatials utils, Logs
+* add possibility to type Geojson Linetring properties
+* color-input component changed
+* VisibleNodes are dont have a route_with added to them anymore. uses a mapbox FeatureState
+* The commit to edit a link or node now uses a map<index, feature> instead of a list of features, this allows us to edit the indexes too
+
+
+
+
+
+
+
 ## [8.1.6] (2026-08-19)
 ### bug fixes
 * check if scneario exist. prefix needed a trailling slash
