@@ -52,8 +52,10 @@ async function downloadFolder (bucket, prefix, zipName) {
   const response = await s3Client.listObjectsV2(params)
   if (response.Contents.length === 0) throw new Error('nothing to download')
   for (const file of response.Contents) {
-    const fileName = file.Key.split('/').slice(-1)[0]
-    const content = await readBytes(bucket, file.Key)
+    const fileName = file.Key.split('/').slice(1).join('/')
+    // skip files under ./ no file should be there, but sometime there is on old project (old in deployment/migration?)
+    if (fileName.startsWith('./')) continue
+    const content = await readBytes(bucket, file.Key, 10000) // 10gb limit
     const blob = new Blob([content]) // { type: 'text/csv' }
     zip.file(fileName, blob)
   }
@@ -217,7 +219,7 @@ async function readInfo (bucket, scen) {
 
 async function checkIfFileExists(bucket, key) {
   try {
-    await s3Client.headObject({ Bucket: bucket, Key: key })
+    await s3Client.headObject({ Bucket: bucket, Key: key, ResponseCacheControl: 'no-cache' })
     return true
   } catch (error) {
     //  object is missing
@@ -271,7 +273,7 @@ async function getLocks(bucket, scenarios) {
 
 async function getChecksum (bucket, key) {
   try {
-    const resp = await s3Client.headObject({ Bucket: bucket, Key: key })
+    const resp = await s3Client.headObject({ Bucket: bucket, Key: key, ResponseCacheControl: 'no-cache' })
     return resp.Metadata.checksum
   } catch (err) { return null }
 }

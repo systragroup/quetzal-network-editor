@@ -5,18 +5,14 @@ import { useIndexStore } from '@src/store/index'
 import { useLinksStore } from '@src/store/links'
 import { computed, onMounted, ref, watch, watchEffect } from 'vue'
 import { cloneDeep } from 'lodash'
-import attributesHints from '@constants/hints.js'
 import SimpleDialog from '@src/components/utils/SimpleDialog.vue'
 import EditForm from '@src/components/common/EditForm.vue'
 import NewFieldForm from '@src/components/common/NewFieldForm.vue'
 import { useGettext } from 'vue3-gettext'
-import { GroupForm } from '@src/types/components'
+import { GroupForm, Rule } from '@src/types/components'
 import DialogHeader from './DialogHeader.vue'
-import { getGroupForm, isScheduleTrip, hash } from '@src/utils/utils'
-import { baseUnits, linksDefaultProperties } from '@src/constants/properties'
+import { isScheduleTrip, hash } from '@src/utils/utils'
 const { $gettext } = useGettext()
-
-type Dict = Record<string, string>
 
 const store = useIndexStore()
 const linksStore = useLinksStore()
@@ -24,33 +20,56 @@ const linksStore = useLinksStore()
 import { useForm } from '@src/composables/UseForm'
 import { getDefaultLink } from '@src/utils/network'
 import { AttributeTypes } from '@src/types/typesStore.ts'
-const { showDialog, action, selectedArr, lingering, changeLengthTimeSpeed } = useForm()
+import { getGroupForm, changeLengthTimeSpeed, RulesFactory } from '@src/utils/form.ts'
+import { baseUnits, linksDefaultProperties, nodesDefaultProperties } from '@src/constants/properties.ts'
+const { showDialog, action, selectedArr, lingering } = useForm()
 
 const attributesChoices = computed(() => linksStore.linksAttributesChoices)
+const tripProperties = computed(() => linksStore.tripProperties)
 const lineAttributes = computed(() => linksStore.lineAttributes)
 const nodeAttributes = computed(() => linksStore.nodeAttributes)
-const tripList = computed(() => linksStore.tripList)
+const tripList = computed(() => new Set(linksStore.tripList))
 const isSchedule = computed(() => isScheduleTrip(linksStore.editorLinks.features[0]))
 const exclusionList = computed(() => Object.keys(editorForm.value) || [])
-const types = computed(() => Object.fromEntries(linksStore.linksDefaultAttributes.map(el => [el.name, el.type])))
 
-const attributeNonDeletable = computed(() => linksDefaultProperties.map(el => el.name))
-const units = computed(() => baseUnits)
-const displayUnits = computed(() => store.displayUnits)
+const editLinks = computed(() => action.value !== 'Edit Node Info')
+
+const typesMap = computed(() => {
+  if (editLinks.value) return linksStore.linkTypes
+  else return linksStore.nodeTypes
+})
+
+const attributeNonDeletable = computed<string[]>(() => {
+  if (editLinks.value) return linksDefaultProperties.map(el => el.name)
+  else return nodesDefaultProperties.map(el => el.name)
+})
+
+const usedIndex = computed<Set<string>>(() => {
+  if (editLinks.value) return new Set(linksStore.linksIndexes)
+  else return new Set(linksStore.nodesIndexes)
+})
+
+const displayUnits = computed(() => Object.assign(cloneDeep(baseUnits), store.displayUnits))
 const formRef = ref()
 const initialHash = ref()
-const initialForm = ref<GroupForm>({})
 const editorForm = ref<GroupForm>({})
 
 const showHint = ref(false)
-const hints: Dict = attributesHints
+const hints = computed(() => store.hints)
 
-const rules: any = ({
-  trip_id: [
-    (val: string) => ((val === initialForm.value.trip_id.value) || (!tripList.value.includes(val)))
-    || $gettext('already exist'),
-  ],
-})
+const rules = ref<Record<string, Rule[]> >({})
+
+function createRules(index: string, tripId: string) {
+  return {
+    trip_id: [
+      RulesFactory.unique(tripId, tripList.value),
+    ],
+    index: [
+      RulesFactory.unique(index, usedIndex.value),
+      RulesFactory.prefix(index ? index.split('_')[0] + '_' : ''),
+    ],
+  }
+}
 
 onMounted(() => {
   init()
@@ -63,14 +82,18 @@ function init() {
   store.changeNotification({ text: '', autoClose: true })
   createForm()
   initialHash.value = hash(JSON.stringify(editorForm.value))
-  initialForm.value = cloneDeep(editorForm.value)
+  const index = cloneDeep(editorForm.value.index?.value)
+  const tripId = cloneDeep(editorForm.value.trip_id?.value)
+  rules.value = createRules(index, tripId)
+
   showHint.value = false
   showDeleteOption.value = false
 }
 
 function createForm() {
-  let disabled = []
+  let disabled: string[] = []
   let features = []
+  let filteredAttributes = []
   switch (action.value) {
     case 'Edit Line Info':
       if (linksStore.editorLinks.features.length === 0) {
@@ -80,30 +103,30 @@ function createForm() {
       } else {
         features = linksStore.editorLinks.features
       }
-      disabled = ['index', 'length', 'time', 'a', 'b', 'link_sequence', 'anchors', 'departures', 'arrivals']
-      if (isSchedule.value) { disabled = [...disabled, 'speed'] }
-      editorForm.value = getGroupForm(features, lineAttributes.value, disabled)
+      disabled = ['index', 'a', 'b', 'length', 'time', 'link_sequence', 'anchors', 'departures', 'arrivals']
+      if (isSchedule.value) disabled = [...disabled, 'speed']
+      filteredAttributes = lineAttributes.value.filter(el => !disabled.includes(el))
+      editorForm.value = getGroupForm(features, filteredAttributes, disabled)
       break
     case 'Edit Group Info':
       const selectedSet = new Set(selectedArr.value)
       features = linksStore.links.features.filter(link => selectedSet.has(link.properties.trip_id))
-      disabled = ['index', 'length', 'time', 'a', 'b', 'link_sequence', 'trip_id', 'anchors', 'departures', 'arrivals']
-      editorForm.value = getGroupForm(features, lineAttributes.value, disabled)
+      disabled = ['index', 'a', 'b', 'length', 'time', 'link_sequence', 'anchors', 'departures', 'arrivals', 'trip_id']
+      filteredAttributes = lineAttributes.value.filter(el => !disabled.includes(el))
+      editorForm.value = getGroupForm(features, filteredAttributes, disabled)
       break
     case 'Edit Link Info':
       // link is clicked on the map
       const selectedLink = selectedArr.value[0]
       features = linksStore.editorLinks.features.filter((link) => link.properties.index === selectedLink)
-      disabled = ['a', 'b', 'index', 'length', 'link_sequence', 'trip_id', 'headway', 'anchors',
-        'departures', 'arrivals', 'route_id', 'agency_id', 'route_short_name', 'route_long_name', 'route_type',
-      ]
-      if (isSchedule.value) { disabled = [...disabled, ...['speed', 'time']] }
+      disabled = [...tripProperties.value, 'a', 'b', 'length', 'link_sequence', 'anchors', 'departures', 'arrivals']
+      if (isSchedule.value) disabled = [...disabled, ...['speed', 'time']]
       editorForm.value = getGroupForm(features, lineAttributes.value, disabled)
       break
     case 'Edit Node Info':
       const selectedNode = selectedArr.value[0]
       features = linksStore.editorNodes.features.filter((node) => node.properties.index === selectedNode)
-      disabled = ['index', 'route_width']
+      disabled = []
       editorForm.value = getGroupForm(features, nodeAttributes.value, disabled)
       break
   }
@@ -210,7 +233,10 @@ const selectedVariant = computed({
 
 const selectedPrefix = ref<string>('')
 
-const variantChoices = computed(() => linksStore.variantChoice)
+const variantChoices = computed(() => {
+  const variants = linksStore.variantChoice
+  return variants.length > 1 ? ['', ...variants] : variants
+})
 
 const prefixesChoice = computed(() => {
   const prefixes = linksStore.lineAttributes.map(el => el.split('#')[0])
@@ -295,12 +321,12 @@ async function handleSimpleDialog(response: boolean) {
           :show-hint="showHint"
           :show-delete-option="showDeleteOption"
           :hints="hints"
-          :units="units"
           :display-units="displayUnits"
+          :units="baseUnits"
           :rules="rules"
           :attribute-non-deletable="attributeNonDeletable"
           :attributes-choices="attributesChoices"
-          :types="types"
+          :types="typesMap"
           @change="change"
           @delete-field="deleteField"
         />
@@ -355,18 +381,19 @@ async function handleSimpleDialog(response: boolean) {
   <SimpleDialog
     v-model="showSaveDialog"
     :title="$gettext('Save Changes?')"
-    body=""
     confirm-color="primary"
     :confirm-button="$gettext('Yes')"
     :cancel-button="$gettext('No')"
     @confirm="handleSimpleDialog(true)"
     @cancel="handleSimpleDialog(false)"
   >
-    <v-btn
-      @click="showSaveDialog=false"
-    >
-      {{ $gettext('Cancel') }}
-    </v-btn>
+    <template #action>
+      <v-btn
+        @click="showSaveDialog=false"
+      >
+        {{ $gettext('Cancel') }}
+      </v-btn>
+    </template>
   </SimpleDialog>
 </template>
 <style lang="scss" scoped>

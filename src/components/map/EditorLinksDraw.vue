@@ -19,23 +19,22 @@ const { map, hoveredStateId, stickyStateId, hide } = toRefs(props)
 const store = useIndexStore()
 
 const linksStore = useLinksStore()
-const editorNodes = computed(() => { return linksStore.editorNodes })
+const editorNodes = computed(() => linksStore.editorNodes)
 const isEditorMode = computed(() => linksStore.editorTrip !== null)
 
-const anchorMode = computed(() => { return store.anchorMode })
-const routingMode = computed(() => { return store.routingMode })
+const anchorMode = computed(() => store.anchorMode)
+const routingMode = computed(() => linksStore.routingMode)
 
-import { useRouting } from '@src/utils/routing/routing.js'
+import { useRouting } from '@src/utils/routing/routing.ts'
 import { cloneDeep } from 'lodash'
-import PromiseDialog from '../utils/PromiseDialog.vue'
-const { routeLink } = useRouting()
+const { routeLinks } = useRouting()
 
 // drawLink
 
 import { useDrawLink } from '@src/composables/useDrawLink'
 import { HoverState } from '@src/types/mapbox'
 
-const { drawLink, updateDrawLink, stopDraw, showDraw, hideDraw } = useDrawLink(map.value)
+const { drawLink, updateDrawLink, stopDraw, showDraw, hideDraw } = useDrawLink(map)
 const drawMode = ref(false)
 
 watch(drawMode, (val) => val ? showDraw() : stopDraw())
@@ -98,8 +97,8 @@ watch(hoveredStateId, (val) => {
   }
 })
 
-const firstNodeId = computed(() => { return linksStore.firstNodeId })
-const lastNodeId = computed(() => { return linksStore.lastNodeId })
+const firstNodeId = computed(() => linksStore.firstNodeId)
+const lastNodeId = computed(() => linksStore.lastNodeId)
 
 const firstNode = computed(() =>
   editorNodes.value.features.filter((node) => node.properties.index === firstNodeId.value)[0],
@@ -116,7 +115,8 @@ function addPoint (event: MapMouseEvent) {
   // for a new Line
   event.originalEvent.stopPropagation()
   if (editorNodes.value.features.length === 0) {
-    linksStore.createNewNode(Object.values(event.lngLat))
+    const stickyNodeId = cloneDeep(stickyStateId.value?.featureId) //  if clicked on sticky
+    linksStore.createNewNode({ geom: Object.values(event.lngLat), stickyNodeId: stickyNodeId })
     store.changeNotification({ text: '', autoClose: true })
   } else if (drawMode.value) {
     addPointPT(event)
@@ -134,12 +134,12 @@ async function addPointPT(event: MapMouseEvent) {
       const stickyNodeId = cloneDeep(stickyStateId.value?.featureId)
       const nodesList = new Set(editorNodes.value.features.map(node => node.properties.index))
       if (!nodesList.has(stickyNodeId)) { // cannot reuse same node
-        const resp = await stickyDialog.value.openDialog(
-          $gettext('Replace %{node} with %{b}?', { node: selectedNodeId, b: stickyNodeId }))
-        if (resp) { linksStore.addNewLink({ geom: pointGeom, action: action, stickyNodeId: stickyNodeId }) }
+        linksStore.addNewLink({ geom: pointGeom, action: action, stickyNodeId: stickyNodeId })
+        store.changeNotification(
+          { text: $gettext('%{node} selected', { node: stickyNodeId }), autoClose: true, color: 'success' })
       } else {
         store.changeNotification(
-          { text: $gettext('Node already in use by the trip. Cannot replace'), autoClose: true, color: 'error' })
+          { text: $gettext('%{node} already in the trip cannot use', { node: stickyNodeId }), autoClose: true, color: 'error' })
       }
     } else {
       linksStore.addNewLink({ geom: pointGeom, action: action })
@@ -147,21 +147,15 @@ async function addPointPT(event: MapMouseEvent) {
   }
   if (routingMode.value) {
     const newLinkFeature = action === 'Extend Line Upward'
-      ? linksStore.editorLinks.features.slice(-1)[0]
-      : linksStore.editorLinks.features[0]
-    routeLink(newLinkFeature)
+      ? linksStore.editorLinks.features.slice(-1)[0].properties.index
+      : linksStore.editorLinks.features[0].properties.index
+    routeLinks([newLinkFeature])
   }
 }
 
-const stickyDialog = ref()
-
 </script>
 <template>
-  <section>
-    <PromiseDialog
-      ref="stickyDialog"
-    />
-  </section>
+  <section />
 </template>
 <style lang="scss" scoped>
 

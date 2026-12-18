@@ -1,52 +1,49 @@
 <script setup lang="ts">
 import { AttributeUnits } from '@src/types/typesStore'
-import { isDefined } from '@src/utils/utils'
-import { computed } from 'vue'
+import { convert } from '@src/utils/form'
+import { isDefined, round } from '@src/utils/utils'
+import { computed, ref } from 'vue'
 
 interface Props {
-  displayUnits: AttributeUnits | undefined
-  units: AttributeUnits | undefined // could use suffix and not pass a units props... but would be more confusing
-  suffix?: string // Important! this remove suffix from v-bind="$attrs". we change suffix in this component.
+  displayUnits: AttributeUnits
+  baseUnits: AttributeUnits // could use suffix and not pass a units props... but would be more confusing
+  suffix?: string | null // Important! this remove suffix from v-bind="$attrs". we change suffix in this component.
+  precision?: number | null
 }
-const props = defineProps<Props>()
-
-const unitFactor: Record<AttributeUnits, number> = {
-  'sec': 1, // base
-  'min': 60,
-  'hour': 3600,
-  'm': 1, // base
-  'km': 1000,
-  'km/h': 1, // base
-}
-
-function convert(value: number | undefined, fromUnit: AttributeUnits | undefined, toUnit: AttributeUnits | undefined) {
-  // just return value if we dont have from and to units.
-  if (!isDefined(value)) return value
-  if (!isDefined(fromUnit)) return value
-  if (!isDefined(toUnit)) return value
-  return value * unitFactor[fromUnit] / unitFactor[toUnit]
-}
+const props = withDefaults(defineProps<Props>(), {
+  precision: null,
+  suffix: undefined,
+})
 
 const displaySuffix = computed(() => {
-  if (isDefined(props.displayUnits) && (props.units !== props.displayUnits)) {
-    return `${props.displayUnits} (${model.value} ${props.units}) `
+  if (props.suffix === null) return undefined
+  if (isDefined(props.displayUnits) && isDefined(props.baseUnits) && (props.baseUnits !== props.displayUnits)) {
+    const rounded = round(model.value, 2)
+    return `${props.displayUnits} (${rounded} ${props.baseUnits}) `
   } else {
-    return props.units
+    return props.displayUnits
   }
 })
 
 const model = defineModel<number>()
 
 const computedModel = computed({
-  get: () => convert(model.value, props.units, props.displayUnits),
-  set: (value: number) => model.value = convert(value, props.displayUnits, props.units),
+  get: () => convert(model.value, props.baseUnits, props.displayUnits),
+  set: (value: number) => model.value = convert(value, props.displayUnits, props.baseUnits),
 })
-
+const numberInput = ref()
+defineExpose({
+  validate: () => numberInput.value?.validate(),
+  select: () => numberInput.value?.select(),
+})
 </script>
 <template>
   <v-number-input
+    ref="numberInput"
     v-bind="$attrs"
     v-model="computedModel"
+    control-variant="stacked"
+    :precision="precision"
     :suffix="displaySuffix"
   >
     <!-- pass all slots to v-number-inputs -->

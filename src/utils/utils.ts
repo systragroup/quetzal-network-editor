@@ -1,4 +1,3 @@
-import { FormFormat, GroupForm } from '@src/types/components'
 import { GeoJson, GeoJsonFeatures, LineStringGeoJson, PointGeoJson } from '@src/types/geojson'
 import { createHash } from 'sha256-uint8array'
 
@@ -16,56 +15,6 @@ export function setsAreEqual<T>(a: Set<T>, b: Set<T>) {
 }
 
 // Links Used in all
-
-export function getGroupForm (features: GeoJsonFeatures[], lineAttributes: string[], uneditable: string[]) {
-  const form: GroupForm = {}
-  lineAttributes.forEach(key => {
-    const val = new Set(features.map(link => link.properties[key]))
-    const test: FormFormat = {
-      value: val.size > 1 ? undefined : [...val][0],
-      disabled: uneditable.includes(key),
-      show: true,
-      placeholder: val.size > 1,
-    }
-    form[key] = test
-  })
-  return form
-}
-
-export function getForm (feature: GeoJsonFeatures, lineAttributes: string[], uneditable: string[]) {
-  // filter properties to only the one that are editable.
-  const form: GroupForm = {}
-  lineAttributes.forEach(key => {
-    form[key] = {
-      value: feature.properties[key],
-      disabled: uneditable.includes(key),
-      show: true,
-      placeholder: false,
-    }
-  })
-  return form
-}
-
-export function getModifiedKeys(form: GroupForm) {
-  // get only keys that are not unmodified multipled Values (value==undefined and placeholder==true)
-  return Object.keys(form).filter(key => {
-    if (!form[key].placeholder) {
-      return true
-    } else if (form[key].value !== undefined && form[key].value !== null && form[key].value !== '') {
-      return true
-    }
-  },
-  )
-}
-export function groupFormToDict(properties: string[], groupInfo: GroupForm): Record<string, any> {
-  return properties.reduce(
-    (dict: Record<string, any>, key: string) => {
-      dict[key] = groupInfo[key].value
-      return dict
-    },
-    {},
-  )
-}
 
 export function isScheduleTrip(link: GeoJsonFeatures | undefined) {
   if (link == undefined) { return false }
@@ -87,17 +36,13 @@ export function IndexAreDifferent (geojsonA: GeoJson, geojsonB: GeoJson) {
 
 export function deleteUnusedNodes (nodes: PointGeoJson, links: LineStringGeoJson) {
   // delete every every nodes not in links. return nodes.feautures
-  const a = links.features.map(item => item.properties.a)
-  const b = links.features.map(item => item.properties.b)
-  const ab = new Set([...a, ...b])
+  const ab = new Set(links.features.flatMap(item => [item.properties.a, item.properties.b]))
   return nodes.features.filter(node => ab.has(node.properties.index))
 }
 
 export function getUnusedNodes (nodes: PointGeoJson, links: LineStringGeoJson): string[] {
   // delete every every nodes not in links. return nodes.feautures
-  const a = links.features.map(item => item.properties.a)
-  const b = links.features.map(item => item.properties.b)
-  const ab: Set<string> = new Set([...a, ...b])
+  const ab = new Set(links.features.flatMap(item => [item.properties.a, item.properties.b]))
   const indexArr: string[] = nodes.features.map(node => node.properties.index)
   return getDifference(indexArr, ab)
 }
@@ -142,8 +87,11 @@ export function weightedAverage(values: number[], weights: number[]) {
   return round(weightedSum / totalWeight, 6)
 }
 
-export function round(value: number | string, precision: number = 0): number {
+export function round(value: number | string | undefined, precision: number = 0): number {
   return Number(Number(value)?.toFixed(precision)) || 0
+}
+export function cap(value: number): number {
+  return Math.min(value, Number.MAX_SAFE_INTEGER)
 }
 
 // serializer
@@ -160,7 +108,7 @@ export function indexAreUnique (geojson: GeoJson) {
 
 function getDuplicates(arr: string[]) {
   // from arr return a set of duplicates values.
-  const sorted_arr = arr.slice().sort()
+  const sorted_arr = arr.slice().toSorted()
   const results = []
   for (let i = 0; i < sorted_arr.length - 1; i++) {
     if (sorted_arr[i + 1] == sorted_arr[i]) {
@@ -229,4 +177,8 @@ export function arrayMinMax(arr: number[]) {
     Number.POSITIVE_INFINITY,
     Number.NEGATIVE_INFINITY,
   ])
+}
+
+export function numericSort(a: unknown, b: unknown) {
+  return String(a).localeCompare(String(b), undefined, { sensitivity: 'base', numeric: true })
 }

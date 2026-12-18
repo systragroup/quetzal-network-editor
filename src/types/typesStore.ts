@@ -47,17 +47,31 @@ export interface OtherFiles extends FileFormat {
 
 export interface ModelConfig {
   version?: 0
+  indexingMethod?: IndexingMethod
+  disableUturn?: boolean
+  routingMethod?: RoutingMethod
+  speedTimeMethod?: SpeedTimeMethod
   attributesChoices?: {
     links?: AttributesChoice
     road_links?: AttributesChoice
   }
+  tripProperties?: string[]
+  propertiesOrder?: string[]
+  linksDefaultValues?: Record<string, AttributeValue>
+  rlinksDefaultValues?: Record<string, AttributeValue>
   units?: Record<string, AttributeUnits>
+  hints?: Record<string, string>
 }
 
+export type AttributeUnits = undefined | 'sec' | 'min' | 'hour' | 'm' | 'km' | 'km/h'
+
 export type SpeedTimeMethod = 'speed' | 'time'
+export type IndexingMethod = 'uuid' | 'int'
+export type RoutingMethod = 'nodes' | 'links'
 
 export interface SettingsPayload {
   speedTimeMethod: SpeedTimeMethod
+  routingMethod: RoutingMethod
   defaultHighway: string
   roadSpeed: number
   roadOneway: '0' | '1'
@@ -79,22 +93,32 @@ export interface IndexStore {
   isMobile: boolean
   loading: Loading
   showLeftPanel: boolean
+  showBottomPanel: boolean
   anchorMode: boolean
-  stickyMode: boolean
-  routingMode: boolean
-  speedTimeMethod: SpeedTimeMethod
   linksPopupContent: string[]
   roadsPopupContent: string[]
-  cyclewayMode: boolean
   importPoly: ImportPoly | null
   visibleLayers: string[]
   visibleRasters: string[]
   styles: Style[]
   projectInfo: ProjectInfo
   modelConfig: ModelConfig
+  localConfig: ModelConfig
   otherFiles: OtherFiles[]
   docFiles: OtherFiles[]
   microservicesParams: FileFormat[]
+}
+
+export type EditMap<T> = Map<string, T>
+
+export interface Commit {
+  name: string
+  newLinks?: LineStringFeatures[]
+  newNodes?: PointFeatures[]
+  deleteLinks?: Set<string>
+  deleteNodes?: Set<string>
+  updateLinks?: EditMap<LineStringFeatures>
+  updateNodes?: EditMap<PointFeatures>
 }
 
 // payloads
@@ -120,6 +144,7 @@ export type RoadsAction = ''
 export type RoadsAction2 = ''
   | 'Delete rLink'
   | 'Delete Selected'
+  | 'Edit Turn Restrictions'
 
 export type ODAction = ''
   | 'Edit OD Info'
@@ -155,6 +180,10 @@ export interface NewLinkPayload {
 export interface NewNodePayload {
   coordinates: number[]
   nodeCopyId: string
+}
+export interface FirstNodePayload {
+  geom: number[]
+  stickyNodeId?: string
 }
 
 export interface SelectedNode {
@@ -213,35 +242,41 @@ export interface SchedulePayload {
   [key: string]: TimeString[]
 }
 
-export type AttributeTypes = 'String' | 'Number' | 'Boolean' | undefined
-export type AttributeUnits = 'sec' | 'min' | 'hour' | 'm' | 'km' | 'km/h'
-
+export type AttributeTypes = 'String' | 'Number' | 'Boolean' | undefined | 'Color'
+export type AttributeValue = string | number | boolean
 export interface Attributes {
   name: string
   type: AttributeTypes
-  value?: string | number
+  value?: AttributeValue
 }
 
-export type AttributesChoice = Record<string, (string | number)[]>
+export type AttributesChoice = Record<string, (AttributeValue)[]>
 export type NonEmptyArray<T> = [T, ...T[]]
 
 export interface LinksStore {
   links: LineStringGeoJson
   nodes: PointGeoJson
+  editorLinks: LineStringGeoJson
   visibleNodes: PointGeoJson
   editorNodes: PointGeoJson
+  editorTrip: string | null
   history: Commit[]
   redoStack: Commit[]
-  editorLinks: LineStringGeoJson
-  editorTrip: string | null
   variant: string
   variantChoice: NonEmptyArray<string>
   tripList: string[]
   selectedTrips: string[]
+  updateLinks: [] // trigger map update
   nodesDefaultAttributes: Attributes[]
   linksAttributesChoices: AttributesChoice
   linksDefaultAttributes: Attributes[]
+  attributesOrder: string[]
+  newTripAttributes: Attributes[] // when creating a new trip
+  tripProperties: string[]
+  stickyMode: boolean
+  routingMode: boolean
   speedTimeMethod: SpeedTimeMethod
+  indexingMethod: IndexingMethod
 
 }
 
@@ -256,6 +291,7 @@ export interface SplitRoadPayload {
   sliceIndex: number
   selectedLink: LineStringFeatures
   newNode: PointFeatures
+  newIndex: string
 }
 export interface AddRoadNodeInlinePayload {
   lngLat: LngLat
@@ -283,19 +319,11 @@ export interface SavedRoadNetwork {
   rnodes: string
 }
 
-export interface Commit {
-  name: string
-  newLinks?: LineStringFeatures[]
-  newNodes?: PointFeatures[]
-  deleteLinks?: Set<string>
-  deleteNodes?: Set<string>
-  updateLinks?: LineStringFeatures[]
-  updateNodes?: PointFeatures[]
-}
-
 export interface RlinksStore {
   rlinks: LineStringGeoJson
   rnodes: PointGeoJson
+  history: Commit[]
+  redoStack: Commit[]
   variant: string
   variantChoice: NonEmptyArray<string>
   selectedrFilter: string
@@ -307,15 +335,16 @@ export interface RlinksStore {
   updateLinks: UpdateFeatures[]
   updateNodes: UpdateFeatures[]
   editionMode: boolean
+  cyclewayMode: boolean
+  showTurnRestrictions: boolean
   speedTimeMethod: SpeedTimeMethod
-  history: Commit[]
-  redoStack: Commit[]
+  indexingMethod: IndexingMethod
+
 }
 
 // OD store
 
 export interface NewODPayload {
-  index: string
   lngLat: number[]
 }
 
@@ -326,6 +355,8 @@ export interface ODStore {
   filteredCategory: string[]
   selectedFilter: string
   selectedCategory: string[]
+  indexingMethod: IndexingMethod
+
 }
 
 // map store
@@ -391,7 +422,6 @@ export interface UserStore {
   cognitoGroup: string
   modelsList: string[]
   idToken: string
-  refreshExpTime: number
   idExpTime: number
   signinTime: number
   credentials: IdentityCredentials
@@ -406,6 +436,11 @@ export interface UserStore {
 }
 
 // Run
+
+export interface Revision {
+  revision: string
+  tag: string
+}
 
 export interface RunLog {
   name: string
@@ -443,7 +478,9 @@ export interface ParamsVariants {
   model?: string | string[]
 }
 
-export type ParamsType = 'Number' | 'String' | 'Boolean'
+// can enum all types with this form
+export const PARAM_TYPES = ['Number', 'String', 'Boolean'] as const
+export type ParamsType = typeof PARAM_TYPES[number]
 
 export interface SingleParam {
   name: string

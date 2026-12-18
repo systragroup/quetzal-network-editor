@@ -9,11 +9,11 @@ export interface FormFormat {
 
 export type GroupForm = Record<string, FormFormat>
 
-export interface FormOption {
-  continue: boolean
-}
+type RuleFunction = (_: string) => true | string
+export type Rule = string | RuleFunction
+export type RulesRecord = Record<string, Rule[]>
 
-export type FormType = 'number' | 'string' | 'boolean' | 'select' | 'time'
+export type FormType = 'number' | 'string' | 'boolean' | 'select' | 'time' | 'combo'
 
 export type FormObject = Record<string, Omit<FormData, 'key'>>
 
@@ -27,8 +27,8 @@ export interface FormData {
   precision?: number
   disabled?: boolean
   hint?: string
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
-  rules?: (string | Function)[]
+  rules?: Rule[]
+  placeholder?: string
   multiple?: boolean
   items?: any[] | undefined
   min?: number
@@ -43,8 +43,25 @@ export interface VariantFormData extends FormData {
 
 }
 
+export interface DialogProps {
+  title: string
+  confirmColor?: string
+  confirmButton?: string
+  cancelButton?: string
+  subtitle?: string
+  maxWidth?: string | number
+}
+
 export type TimeString = string // HH:MM:SS
 
 export type IsoTimeString = string // 2025-03-14T15:28:54Z
 
 export type IsoTimeStringTZ = string // 2024-12-13T08:00:00-04:00'
+
+export interface DataTableHeaders {
+  key: string
+  title: string
+  parser?: (_value: any) => any
+  width?: string
+  sortable?: boolean
+}

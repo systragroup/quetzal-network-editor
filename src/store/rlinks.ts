@@ -4,31 +4,35 @@
 import { defineStore, acceptHMRUpdate } from 'pinia'
 
 import { serializer } from '@src/utils/serializer'
-import { IndexAreDifferent, getModifiedKeys, getDifference, groupFormToDict,
+import { IndexAreDifferent, getDifference,
   getUnusedNodes,
   setsAreEqual } from '@src/utils/utils'
 import { cloneDeep } from 'lodash'
 
-import short from 'short-uuid'
 import { AddRoadNodeInlinePayload,
-  AttributesChoice, Commit, CreateRlinkPayload,
-  EditRoadPayload, FilesPayload, MoveNode, NewAttribute, NewNodePayload, NonEmptyArray, RlinksStore,
+  AttributesChoice, AttributeValue, Commit, CreateRlinkPayload,
+  EditRoadPayload, FilesPayload, ModelConfig, MoveNode, NewAttribute, NewNodePayload, NonEmptyArray, RlinksStore,
   SelectedAnchor, SplitRoadPayload,
   UpdateFeatures } from '@src/types/typesStore'
 import { baseLineString, basePoint, LineStringFeatures, LineStringGeoJson, PointFeatures,
   PointGeoJson } from '@src/types/geojson'
 import { rlinksConstantProperties, rnodesDefaultProperties,
-  rlinksDefaultProperties, roadDefaultAttributesChoices } from '@src/constants/properties'
+  rlinksDefaultProperties, roadDefaultAttributesChoices,
+  defaultIndexingMethod,
+  reservedrLinkProperties,
+  reservedrNodesProperties } from '@src/constants/properties'
 import { simplifyGeometry } from '@src/utils/spatial'
 import { _addGeojsonFeatures, _deleteGeojsonFeatures, _editGeojsonFeatures,
   addDefaultValuesToVariants, calcLengthTimeorSpeed, getBaseAttributesWithVariants,
-  getDefaultLink, getPropertyType, getType, getVariantsChoices,
+  getDefaultLink, getNewIndex, getPropertyType, getType, getVariantsChoices,
+  initLengthTimeSpeed,
   listAllProperties,
   snapOnLink } from '@src/utils/network'
 import { addReverseProperties, deleteReverseProperties, normalizeToString } from '@src/utils/roadNetwork'
 import { nextTick, toRaw } from 'vue'
 const $gettext = (s: string) => s
 import { useIndexStore } from '.'
+import { getModifiedKeys, groupFormToDict, sortWithOrder } from '@src/utils/form'
 export const userLinksStore = defineStore('rlinks', {
   state: (): RlinksStore => ({
     rlinks: baseLineString(),
@@ -51,9 +55,11 @@ export const userLinksStore = defineStore('rlinks', {
     updateNodes: [],
     // to Cancel edition
     editionMode: false,
+    cyclewayMode: false,
+    showTurnRestrictions: false,
     // params
     speedTimeMethod: 'time',
-
+    indexingMethod: cloneDeep(defaultIndexingMethod),
   }),
 
   actions: {
@@ -63,8 +69,8 @@ export const userLinksStore = defineStore('rlinks', {
       const history: Commit = { name: name }
       if (newLinks) history.deleteLinks = _addGeojsonFeatures(this.rlinks, newLinks)
       if (newNodes) history.deleteNodes = _addGeojsonFeatures(this.rnodes, newNodes)
-      if (updateLinks) history.updateLinks = _editGeojsonFeatures(this.rlinks, updateLinks) as LineStringFeatures[]
-      if (updateNodes) history.updateNodes = _editGeojsonFeatures(this.rnodes, updateNodes) as PointFeatures[]
+      if (updateLinks) history.updateLinks = _editGeojsonFeatures(this.rlinks, updateLinks)
+      if (updateNodes) history.updateNodes = _editGeojsonFeatures(this.rnodes, updateNodes)
       if (deleteLinks) history.newLinks = _deleteGeojsonFeatures(this.rlinks, deleteLinks) as LineStringFeatures[]
       if (deleteNodes) history.newNodes = _deleteGeojsonFeatures(this.rnodes, deleteNodes) as PointFeatures[]
 
@@ -107,14 +113,29 @@ export const userLinksStore = defineStore('rlinks', {
       const { newLinks, newNodes, deleteLinks, updateLinks, updateNodes, deleteNodes } = commit
       const _updateLinks: UpdateFeatures[] = []
       const _updateNodes: UpdateFeatures[] = []
+
       function withId(features: (LineStringFeatures | PointFeatures)[]): UpdateFeatures[] {
         return features.map(el => ({ ...el, id: el.properties.index }))
       }
 
-      if (updateLinks) _updateLinks.push(...withId(updateLinks))
       if (newLinks) _updateLinks.push(...withId(newLinks))
       if (newNodes) _updateNodes.push(...withId(newNodes))
-      if (updateNodes) _updateNodes.push(...withId(updateNodes))
+
+      if (updateLinks) {
+        _updateLinks.push(...withId([...updateLinks.values()]))
+        // if index change. delete old index
+        const modifedIndex = [...updateLinks.entries()].filter(([index, feature]) => index !== feature.properties.index)
+        const toDelete: UpdateFeatures[] = modifedIndex.map(([idx]) => { return { type: 'Feature', id: idx } })
+        _updateLinks.push(...toDelete)
+      }
+
+      if (updateNodes) {
+        _updateNodes.push(...withId([...updateNodes.values()]))
+        // if index change. delete old index
+        const modifedIndex = [...updateNodes.entries()].filter(([index, feature]) => index !== feature.properties.index)
+        const toDelete: UpdateFeatures[] = modifedIndex.map(([idx]) => { return { type: 'Feature', id: idx } })
+        _updateNodes.push(...toDelete)
+      }
 
       if (deleteLinks) {
         const linksArr: UpdateFeatures[] = Array.from(deleteLinks).map(idx => { return { type: 'Feature', id: idx } })
@@ -125,6 +146,7 @@ export const userLinksStore = defineStore('rlinks', {
         let nodesArr: UpdateFeatures[] = Array.from(deleteNodes).map(idx => { return { type: 'Feature', id: idx } })
         _updateNodes.push(...nodesArr)
       }
+
       this.updateLinks = cloneDeep(_updateLinks)
       this.updateNodes = cloneDeep(_updateNodes)
     },
@@ -213,11 +235,11 @@ export const userLinksStore = defineStore('rlinks', {
       this.deleteNonVariantAttributes()
       this._initOneways()
       this.initSelectedrFilter()
+      initLengthTimeSpeed(this.rlinks, this.timeVariants)
     },
 
     appendNewrNodes (payload: PointGeoJson) {
       // append new links and node to the project (import page)
-      simplifyGeometry(payload)
       payload.features.forEach(node => this.rnodes.features.push(node))
       this.getrNodesProperties()
     },
@@ -227,16 +249,7 @@ export const userLinksStore = defineStore('rlinks', {
       const newProps = getDifference(properties, this.rlineAttributes)
       newProps.forEach(prop => {
         const type = getPropertyType(this.rlinks, prop)
-        this.linksDefaultAttributes.push({ name: prop, type: type })
-      })
-
-      // create _r attributes if they dont exist (like time_r if there is no time_r)
-      const toReverse = this.rlineAttributes.filter(attr => !rlinksConstantProperties.includes(attr))
-      const reversedAttributes = toReverse.map(attr => attr + '_r')
-      const newReversedProps = getDifference(reversedAttributes, this.reversedAttributes)
-      newReversedProps.forEach(prop => {
-        const type = getPropertyType(this.rlinks, prop.slice(0, -2)) //  get type of the non _r property
-        this.linksDefaultAttributes.push({ name: prop, type: type })
+        this.addLinksPropertie({ name: prop, type: type })
       })
     },
 
@@ -266,7 +279,22 @@ export const userLinksStore = defineStore('rlinks', {
       }
     },
 
-    loadrLinksAttributesChoices (payload: AttributesChoice) {
+    loadConfig(config: ModelConfig) {
+      const attributesChoices = config.attributesChoices
+      if (attributesChoices) this.loadrLinksAttributesChoices(attributesChoices.road_links)
+      const indexingMethod = config.indexingMethod
+      if (indexingMethod) this.indexingMethod = indexingMethod
+      const propertiesOrder = config.propertiesOrder
+      if (propertiesOrder) this.sortLinksDefaultProperties(propertiesOrder)
+      const defaultValues = config.rlinksDefaultValues
+      if (defaultValues) this.editLinksDefaultProperties(defaultValues)
+      const speedTimeMethod = config.speedTimeMethod
+      if (speedTimeMethod) this.speedTimeMethod = speedTimeMethod
+    },
+
+    loadrLinksAttributesChoices (payload?: AttributesChoice) {
+      if (!payload) return
+      this.rlinksAttributesChoices = cloneDeep(roadDefaultAttributesChoices) // reset value
       Object.keys(payload).forEach(key => this.rlinksAttributesChoices[key] = payload[key])
       const attrs = Object.keys(this.rlinksAttributesChoices) // all attrbutes in attributesChoices
       let newAttrs = attrs.filter(item => !this.rlineAttributes.includes(item)) // ones not in rlinks
@@ -308,29 +336,41 @@ export const userLinksStore = defineStore('rlinks', {
     //
 
     addLinksPropertie (payload: NewAttribute) {
-      // TODO _editLinkArray
       const { name, type } = payload
-      const newAttr: Record<string, null> = { [name]: null }
-      this.rlinks.features.forEach(link => Object.assign(link.properties, newAttr))
-      // this.rlinks.features.map(link => link.properties[payload.name] = null)
-      this.linksDefaultAttributes.push({ name: name, type: type })
+      const nameSet = new Set(this.linksDefaultAttributes.map(attr => attr.name))
+      if (nameSet.has(name)) return // already exist
+
+      const castedType = (Object.hasOwn(reservedrLinkProperties, name)) ? reservedrLinkProperties[name] : type
+      this.linksDefaultAttributes.push({ name: name, type: castedType })
+
+      // check to add the reversed attr. (if we manually add an attr in the app for example )
+      if (name.endsWith('_r')) return
       // add reverse attribute if its not one we dont want to duplicated (ex: route_width)
-      if (!rlinksConstantProperties.includes(name)) {
-        this.linksDefaultAttributes.push({ name: name + '_r', type: type })
-      }
+      if (rlinksConstantProperties.includes(name)) return
+      const rname = name + '_r'
+      // add if doesnt exist already
+      if (nameSet.has(rname)) return
+      this.linksDefaultAttributes.push({ name: name + '_r', type: castedType })
     },
 
     addNodesPropertie (payload: NewAttribute) {
-      // todo: _editNodeArray
       const { name, type } = payload
-      const newAttr: Record<string, null> = { [name]: null }
-      this.rnodes.features.forEach(node => Object.assign(node.properties, newAttr))
-      this.nodesDefaultAttributes.push({ name: name, type: type })
+      const castedType = (Object.hasOwn(reservedrNodesProperties, name)) ? reservedrNodesProperties[name] : type
+      this.nodesDefaultAttributes.push({ name: name, type: castedType })
+    },
+    sortLinksDefaultProperties(order?: string[]) {
+      if (!order) return
+      this.linksDefaultAttributes.sort((a, b) => sortWithOrder(order, a.name, b.name))
+    },
+    editLinksDefaultProperties(dict: Record<string, AttributeValue>) {
+      Object.entries(dict).forEach(([key, value]) => {
+        const attr = this.linksDefaultAttributes.filter(el => el.name === key)[0]
+        if (attr) attr.value = value
+      })
     },
 
     deleteLinksPropertie (name: string) {
       // TODO _editLinkArray
-
       this.rlinks.features.forEach(link => delete link.properties[name])
       this.rlinks.features.forEach(link => delete link.properties[name + '_r'])
 
@@ -373,7 +413,7 @@ export const userLinksStore = defineStore('rlinks', {
     //  to export
     getVisibleLinks(): LineStringGeoJson {
       const links = baseLineString()
-      links.features = this.getFilteredrLinks(this.selectedrFilter)
+      links.features = this.getFilteredrLinks(this.filteredSelected)
       return links
     },
     getVisibleNodes(): PointGeoJson {
@@ -391,7 +431,7 @@ export const userLinksStore = defineStore('rlinks', {
       // reversed attributes are provided in the infoArr just like the normal attributes.
       const { selectedArr, infoArr } = payload
 
-      const linksToEdit = []
+      const linksToEdit = new Map()
 
       for (let i = 0; i < selectedArr.length; i++) {
         const formData = infoArr[i]
@@ -409,7 +449,7 @@ export const userLinksStore = defineStore('rlinks', {
         } else if (onewayChanged && onewayValue === '1') {
           deleteReverseProperties(link, this.reversedAttributes)
         }
-        linksToEdit.push(link)
+        linksToEdit.set(linkIndex, link)
       }
       this.commitChanges({ name: 'Edit Link Properties', updateLinks: linksToEdit })
     },
@@ -421,8 +461,20 @@ export const userLinksStore = defineStore('rlinks', {
       const formData = infoArr[0]
       const node = cloneDeep(this.rnodes.features.filter(node => node.properties.index === selectedIndex)[0])
       Object.keys(formData).forEach(key => node.properties[key] = formData[key].value)
+      const updateNodes = new Map([[selectedIndex, node]])
 
-      this.commitChanges({ name: 'Edit Node Properties', updateNodes: [node] })
+      // update Links if node index changed
+      const updatedLinks = new Map()
+      const newIndex = node.properties.index
+      if (newIndex !== selectedIndex) {
+        const linksA = cloneDeep(this.rlinks.features.filter(link => link.properties.a === selectedIndex))
+        const linksB = cloneDeep(this.rlinks.features.filter(link => link.properties.b === selectedIndex))
+        linksA.forEach(link => link.properties.a = newIndex)
+        linksB.forEach(link => link.properties.b = newIndex)
+        linksB.forEach(link => updatedLinks.set(link.properties.index, link))
+        linksA.forEach(link => updatedLinks.set(link.properties.index, link))
+      }
+      this.commitChanges({ name: 'Edit Node Properties', updateNodes: updateNodes, updateLinks: updatedLinks })
     },
 
     editGroupInfo (payload: EditRoadPayload) {
@@ -450,31 +502,41 @@ export const userLinksStore = defineStore('rlinks', {
           calcLengthTimeorSpeed(link, modifiedSpeeds as NonEmptyArray<string>, this.speedTimeMethod),
         )
       }
-      this.commitChanges({ name: 'Edit Group Properties', updateLinks: selectedLinks })
+      this.commitChanges({
+        name: 'Edit Group Properties',
+        updateLinks: new Map(selectedLinks.map(f => [f.properties.index, f])) })
+    },
+
+    editTurnRestrictions (modifiedLinks: LineStringFeatures[]) {
+      // add turn_restrictions column if not present yet. add all variants too.
+      const turnAttrs = Object.keys(modifiedLinks[0].properties).filter(name => name.startsWith('turn_restrictions'))
+      const newProps = getDifference(turnAttrs, this.rlineAttributes)
+      newProps.forEach(name => this.addLinksPropertie({ name: name, type: undefined }))
+
+      const updateLinks = new Map(modifiedLinks.map(f => [f.properties.index, f]))
+      this.commitChanges({ name: 'Edit Turn Restriction', updateLinks: updateLinks })
     },
 
     //
     // edition (geometry)
     //
 
-    _getNewNode (payload: NewNodePayload) {
+    _getNewNode (payload: NewNodePayload): PointFeatures {
       const { nodeCopyId, coordinates } = payload
-      const newNode = basePoint()
       const features = cloneDeep(this.rnodes.features.filter(node => node.properties.index === nodeCopyId)[0])
-      features.properties.index = 'rnode_' + short.generate()
+      const usedIndexList = this.rnodes.features.map(el => el.properties.index)
+      features.properties.index = getNewIndex(nodeCopyId, usedIndexList, this.indexingMethod)
       features.geometry.coordinates = coordinates
-      newNode.features = [features]
       return features
     },
 
     _splitLink (payload: SplitRoadPayload) {
-      const { newNode, selectedLink, sliceIndex } = payload
+      const { newNode, selectedLink, sliceIndex, newIndex } = payload
       const newCoords = newNode.geometry.coordinates
 
       const link1 = cloneDeep(selectedLink)
       const link2 = cloneDeep(link1)
-
-      link2.properties.index = 'rlink_' + short.generate() // link2.properties.index+ '-2'
+      link2.properties.index = newIndex
 
       link1.properties.b = newNode.properties.index
       link2.properties.a = newNode.properties.index
@@ -494,7 +556,11 @@ export const userLinksStore = defineStore('rlinks', {
 
     addNodeInline (payload: AddRoadNodeInlinePayload) {
       const { newLinks, modifiedLinks, newNode } = this._addNodeInline(payload)
-      this.commitChanges({ name: 'Add Node', newLinks: newLinks, updateLinks: modifiedLinks, newNodes: [newNode] })
+      this.commitChanges({
+        name: 'Add Node',
+        newLinks: newLinks,
+        updateLinks: new Map(modifiedLinks.map(f => [f.properties.index, f])),
+        newNodes: [newNode] })
     },
 
     _addNodeInline (payload: AddRoadNodeInlinePayload) {
@@ -502,6 +568,8 @@ export const userLinksStore = defineStore('rlinks', {
       const { lngLat, selectedIndex } = payload
       const selectedLinks = this.rlinks.features.filter((link) => selectedIndex.includes(link.properties.index))
       let newNode = basePoint().features[0]
+      let usedIndexList = this.rlinks.features.map(el => el.properties.index)
+
       const newLinks = []
       const modifiedLinks = []
       // for each selected links add the node and split.
@@ -512,7 +580,9 @@ export const userLinksStore = defineStore('rlinks', {
         if (i === 0) {
           newNode = this._getNewNode({ nodeCopyId: link.properties.b, coordinates: newCoords })
         }
-        const [link1, link2] = this._splitLink({ selectedLink: link, sliceIndex, newNode })
+        const newIndex = getNewIndex(link.properties.index, usedIndexList, this.indexingMethod)
+        usedIndexList.push(newIndex)
+        const [link1, link2] = this._splitLink({ selectedLink: link, sliceIndex, newNode, newIndex })
         modifiedLinks.push(link1)
         newLinks.push(link2)
       }
@@ -532,7 +602,7 @@ export const userLinksStore = defineStore('rlinks', {
         modifiedLinks.push(link)
       }
 
-      this.commitChanges({ name: 'Add Anchor', updateLinks: modifiedLinks })
+      this.commitChanges({ name: 'Add Anchor', updateLinks: new Map(modifiedLinks.map(f => [f.properties.index, f])) })
     },
 
     createLink (payload: CreateRlinkPayload) {
@@ -570,20 +640,24 @@ export const userLinksStore = defineStore('rlinks', {
       }
 
       const linkFeature = getDefaultLink(this.linksDefaultAttributes).features[0]
-      const linkGeometry = linkFeature.geometry
+      const usedIndexList = this.rlinks.features.map(el => el.properties.index)
+      linkFeature.properties.index = getNewIndex('rlink_0', usedIndexList, this.indexingMethod)
 
-      linkFeature.properties.index = 'rlink_' + short.generate()
       linkFeature.properties.a = nodeIdA
       linkFeature.properties.b = rnodeB.properties.index
       // add length, speed, time now that we have a geometry.
-      linkGeometry.coordinates = [toRaw(rnodeA.geometry.coordinates), toRaw(rnodeB.geometry.coordinates)]
+      linkFeature.geometry.coordinates = [toRaw(rnodeA.geometry.coordinates), toRaw(rnodeB.geometry.coordinates)]
       calcLengthTimeorSpeed(linkFeature, this.timeVariants, this.speedTimeMethod)
       if (this.rlineAttributes.includes('oneway') && linkFeature.properties.oneway === '0') {
         addReverseProperties(linkFeature, this.reversedAttributes)
       }
 
       newLinksArr.push(linkFeature)
-      const commit: Commit = { name: 'Add Link', newLinks: newLinksArr, updateLinks: modifiedLinksArr }
+      const commit: Commit = {
+        name: 'Add Link',
+        newLinks: newLinksArr,
+        updateLinks: new Map(modifiedLinksArr.map(f => [f.properties.index, f])),
+      }
       if (newNodeArr.length > 0) commit.newNodes = newNodeArr
       this.commitChanges(commit)
       return rnodeB
@@ -611,7 +685,11 @@ export const userLinksStore = defineStore('rlinks', {
         calcLengthTimeorSpeed(link, variants, this.speedTimeMethod)
       })
 
-      this.commitChanges({ name: 'Move Node', updateLinks: [...linksA, ...linksB], updateNodes: [node] })
+      this.commitChanges({
+        name: 'Move Node',
+        updateLinks: new Map([...linksA, ...linksB].map(f => [f.properties.index, f])),
+        updateNodes: new Map([node].map(f => [f.properties.index, f])),
+      })
     },
 
     moverAnchor (payload: MoveNode) {
@@ -623,7 +701,7 @@ export const userLinksStore = defineStore('rlinks', {
       link.geometry.coordinates[coordinatedIndex] = lngLat // replace value
       const variants = this._getTimeVariants(link)
       calcLengthTimeorSpeed(link, variants, this.speedTimeMethod)
-      this.commitChanges({ name: 'move Anchor', updateLinks: [link] })
+      this.commitChanges({ name: 'move Anchor', updateLinks: new Map([link].map(f => [f.properties.index, f])) })
     },
 
     //
@@ -639,7 +717,7 @@ export const userLinksStore = defineStore('rlinks', {
 
       const variants = this._getTimeVariants(link)
       calcLengthTimeorSpeed(link, variants, this.speedTimeMethod)
-      this.commitChanges({ name: 'Delete Anchor', updateLinks: [link] })
+      this.commitChanges({ name: 'Delete Anchor', updateLinks: new Map([link].map(f => [f.properties.index, f])) })
     },
 
     deleteLink (selectedIndexes: string[]) {
@@ -653,11 +731,8 @@ export const userLinksStore = defineStore('rlinks', {
       this.commitChanges({ name: 'Delete Link', deleteLinks: linkArr, deleteNodes: toDelete })
     },
 
-    deleterGroup (group: string) {
-      const cat = this.selectedrFilter
-      const filtered = this.rlinks.features.filter(link => link.properties[cat] == group)
-      const selectedIndex = filtered.map(link => link.properties.index)
-      this.deleteLink(selectedIndex)
+    deleterGroup (indexList: string[]) {
+      this.deleteLink(indexList)
     },
 
   },
@@ -687,6 +762,10 @@ export const userLinksStore = defineStore('rlinks', {
     rlinksIsEmpty: (state) => state.rlinks.features.length === 0,
     rlineAttributes: (state) => state.linksDefaultAttributes.filter(el => !el.name.endsWith('_r')).map(el => el.name),
     reversedAttributes: (state) => state.linksDefaultAttributes.filter(el => el.name.endsWith('_r')).map(el => el.name),
+    rnodeAttributes: (state) => state.nodesDefaultAttributes.map(el => el.name),
+    linkTypes: (state) => Object.fromEntries(state.linksDefaultAttributes.map(el => [el.name, el.type])),
+    nodeTypes: (state) => Object.fromEntries(state.nodesDefaultAttributes.map(el => [el.name, el.type])),
+
     timeVariants: (state) => {
       const attrs = new Set(state.linksDefaultAttributes.map(attr => attr.name))
       const timeVariants = state.variantChoice.filter(v => attrs.has(`time${v}`) || attrs.has(`speed${v}`))
@@ -705,7 +784,6 @@ export const userLinksStore = defineStore('rlinks', {
     },
 
     hasCycleway: (state) => state.linksDefaultAttributes.map(attr => attr.name).includes('cycleway'),
-    rnodeAttributes: (state) => state.nodesDefaultAttributes.map(el => el.name),
   },
 })
 

@@ -4,12 +4,15 @@ import { useIndexStore } from '@src/store/index'
 import { useUserStore } from '@src/store/user'
 import { useClient } from '@src/axiosClient.js'
 
-import { computed, ref, watch, onMounted, nextTick, toRaw } from 'vue'
+import { computed, ref, watch, onMounted, toRaw } from 'vue'
 
 import { useGettext } from 'vue3-gettext'
 import PromiseDialog from '../utils/PromiseDialog.vue'
 import { Scenario, ScenarioPayload } from '@src/types/typesStore'
 import { infoSerializer } from '@src/utils/serializer.ts'
+import { numericSort } from '@src/utils/utils.ts'
+import { DialogProps } from '@src/types/components.ts'
+import TooltipButton from '../utils/TooltipButton.vue'
 const { $gettext } = useGettext()
 // const controller = new AbortController()
 // const { signal } = controller
@@ -113,17 +116,20 @@ async function updateScenarioList(scenarioName: string) {
     scenariosList.value.push(scenario)
   }
 }
+const scenarioIsLoaded = computed(() => modelScen.value !== 'nullnull')
+
+const virtualScroll = ref()
 
 onMounted(async () => {
   // a scenario is selected: scroll to it.
-  if (modelScen.value !== 'nullnull') {
-    showScenario.value = true
-    nextTick(() => {
-      const elem = document.getElementById(modelScen.value)
-      if (elem) { elem.scrollIntoView() }
-    })
+  if (scenarioIsLoaded.value) {
+    showScenarios.value = true
     // update scenario list
     await getScenarios()
+    if (scenarioIsLoaded.value) { // scroll to selected scenario
+      const index = scenariosList.value.map(el => el.key).indexOf(modelScen.value)
+      if (virtualScroll.value) virtualScroll.value.scrollToIndex(index, 'center')
+    }
   }
 })
 
@@ -141,7 +147,7 @@ watch(loggedIn, async (val) => {
     localModel.value = null
     scenariosList.value = []
     localScen.value = null
-    showScenario.value = false
+    showScenarios.value = false
     userStore.setModelsList([])
   }
   // set model
@@ -220,8 +226,7 @@ const sortedScenariosList = computed(() => {
   }
   const sorted = arr.sort((a, b) => {
     if (a.protected === b.protected) { // both true or both false. we go alphabetically
-      const res = String(a[sortModel.value]).localeCompare(String(b[sortModel.value]),
-        undefined, { sensitivity: 'base' })
+      const res = numericSort(String(a[sortModel.value]), String(b[sortModel.value]))
       return sortDirection.value ? res : -res
     } else if (a.protected) {
       return -1 // `a` comes before `b`
@@ -232,17 +237,11 @@ const sortedScenariosList = computed(() => {
   return sorted
 })
 
-interface DialogProps {
-  title: string
-  confirmButton: string
-}
-
 const copyDialog = ref()
 const input = ref('')
 
 const dialogProps = ref<DialogProps>({
   title: '',
-  confirmButton: '',
 })
 
 const rules = ref({
@@ -268,13 +267,14 @@ async function createProject() {
       await updateScenarioList(input.value)
       store.changeNotification(
         { text: $gettext('Scenario created'), autoClose: true, color: 'success' })
+
       selectScenario(null, { scenario: input.value, protected: false })
     } catch (err) {
       store.changeAlert(err)
       await getScenarios()
+      store.changeLoading(false)
     } finally {
       input.value = ''
-      store.changeLoading(false)
     }
   }
 }
@@ -297,9 +297,9 @@ async function copyProject (selectedScenario: string) {
     } catch (err) {
       store.changeAlert(err)
       await getScenarios()
+      store.changeLoading(false)
     } finally {
       input.value = ''
-      store.changeLoading(false)
     }
   }
 }
@@ -335,10 +335,19 @@ async function renameProject() {
 }
 
 // select project when 1 is already loaded
-const selectDialog = ref()
+const dialogRef = ref()
 
 async function showSelectDialog () {
-  const resp = await selectDialog.value.openDialog()
+  const title = modelScen.value === `${localModel.value}${localScen.value}`
+    ? $gettext('Unload Scenario?')
+    : $gettext('Load %{sc} ?', { sc: String(localScen.value) })
+  dialogProps.value = {
+    title: title,
+    confirmButton: $gettext('Yes'),
+    cancelButton: $gettext('No'),
+    subtitle: $gettext('Any unsaved changes to %{sc} will be lost', { sc: String(storeScenario.value) }),
+  }
+  const resp = await dialogRef.value.openDialog()
   if (resp) {
     applySelectDialog()
   } else {
@@ -357,17 +366,19 @@ function applySelectDialog () {
 function cancelSelectDialog () {
   // reset vmodel back to loaded scenario
   localScen.value = storeScenario.value
+  store.changeLoading(false)
 }
 
 // Delete dialog
-const deleteDialog = ref()
 
 async function deleteScenario (scenarioToDelete: string) {
   dialogProps.value = {
     title: $gettext('Delete %{sc}?', { sc: scenarioToDelete }),
+    subtitle: $gettext('The scenario will be permanently deleted'),
     confirmButton: $gettext('Delete'),
+    confirmColor: 'error',
   }
-  const resp = await deleteDialog.value.openDialog()
+  const resp = await dialogRef.value.openDialog()
   if (!resp) return
   try {
     store.changeLoading(true)
@@ -382,6 +393,32 @@ async function deleteScenario (scenarioToDelete: string) {
   }
 }
 
+const showGroupAction = ref(false)
+const checkedScenarios = ref<string[]>([])
+watch(checkedScenarios, (v) => {
+  if (v.length === 0) showGroupAction.value = false
+})
+
+async function downloadSelected() {
+  const total = checkedScenarios.value.length
+  const errors = []
+  let i = 0
+  for (const scen of checkedScenarios.value) {
+    store.changeLoading(true, i++ / total, `downloading ${scen}...`)
+    try {
+      await s3.downloadFolder(localModel.value, scen, `${scen}.zip`)
+    } catch (err) {
+      console.error(err)
+      errors.push(scen)
+    }
+  }
+  store.changeLoading(false)
+  if (errors.length > 0) {
+    store.changeAlert({ name: 'Download error', message: `could not download: ${errors}` })
+  }
+  //
+}
+
 async function mouseOn(val: Scenario) {
   // TODO use a composable maybe? no need to store this in store...
   userStore.setInfoPreview({ description: val.description })
@@ -389,22 +426,24 @@ async function mouseOn(val: Scenario) {
 async function mouseOff() {
   userStore.setInfoPreview(null)
 }
-const showScenario = ref(false)
+const showScenarios = ref(false)
 async function selectModel(v: string) {
   scenariosList.value = []
   localModel.value = v
-  showScenario.value = true
+  showScenarios.value = true
   sortModel.value = 'scenario'
+  checkedScenarios.value = []
   await getScenarios()
 }
 
 </script>
 <template>
   <div class="custom-title">
-    {{ loggedIn? showScenario? $gettext("Select a Project"): $gettext("Select a Model"): $gettext("Login to access projects") }}
+    {{ loggedIn? showScenarios? $gettext("Select a Project"): $gettext("Select a Model"): $gettext("Login to access projects") }}
   </div>
+
   <div
-    v-if="loggedIn && !showScenario"
+    v-if="loggedIn && !showScenarios"
     class="model-container"
   >
     <v-list-item
@@ -426,30 +465,25 @@ async function selectModel(v: string) {
     </v-list-item>
   </div>
   <div
-    v-if="loggedIn && showScenario"
+    v-if="loggedIn && showScenarios"
     class="scenario-container"
   >
     <div>
-      <v-tooltip
+      <TooltipButton
+        style="border-color:rgb(var(--v-theme-lightgrey))"
+        prepend-icon="fas fa-arrow-left"
+        block
+        variant="outlined"
+        size="large"
         location="right"
         open-delay="250"
+        :tooltip=" $gettext('Go back to model selection')"
+        @click="showScenarios=false"
       >
-        <template v-slot:activator="{ props }">
-          <v-btn
-            style="border-color:rgb(var(--v-theme-lightgrey))"
-            v-bind="props"
-            prepend-icon="fas fa-arrow-left"
-            block
-            variant="outlined"
-            size="large"
-            @click="showScenario=false"
-          >
-            {{ formatTab(String(localModel)) }}
-          </v-btn>
-        </template>
-        <span>{{ $gettext('Go back to model selection') }}</span>
-      </v-tooltip>
+        {{ formatTab(String(localModel)) }}
+      </TooltipButton>
     </div>
+
     <v-divider />
     <div
       class="container"
@@ -510,7 +544,9 @@ async function selectModel(v: string) {
         @click="sortDirection=!sortDirection"
       />
     </div>
+
     <v-divider />
+
     <!--  -->
     <v-progress-linear
       v-if="loading"
@@ -519,69 +555,126 @@ async function selectModel(v: string) {
     />
     <div class="v-card-content">
       <v-virtual-scroll
+        ref="virtualScroll"
         :items="sortedScenariosList"
         class="virtual-scroll"
         height="100%"
       >
         <template v-slot="{item:scen}">
-          <v-list-item
-            :id="scen.key"
-            :key="scen.key"
-            :value="scen.key"
-            class="list-item"
+          <div
+            class="list"
             :class="{'is-active': modelScen === scen.key}"
-            lines="two"
-            @click="(e)=>selectScenario(e,scen)"
-            @mouseenter="mouseOn(scen)"
-            @mouseleave="mouseOff()"
           >
-            <v-list-item-title class="name-wrap">
-              {{ scen.scenario }}
-            </v-list-item-title>
-            <v-list-item-subtitle>
-              {{ scen.lastModified }}
-            </v-list-item-subtitle>
-            <v-list-item-subtitle>
-              {{ scen.userEmail }}
-            </v-list-item-subtitle>
-
-            <template v-slot:append>
-              <v-list-item-action end>
-                <v-btn
-                  v-if="modelScen === scen.key && !scen.protected"
-                  variant="text"
-                  icon="fas fa-pen"
-                  class="ma-1"
-                  size="small"
-                  @click.stop="renameProject"
-                />
-                <v-btn
-                  variant="text"
-                  icon="fas fa-copy"
-                  class="ma-1"
-                  size="small"
-                  @click.stop="copyProject(scen.scenario)"
-                />
-                <v-btn
-                  variant="text"
-                  :icon=" scen.protected? 'fas fa-lock':'fas fa-trash'"
-                  :disabled="(scen.key === modelScen) || (scen.protected)"
-                  class="ma-1"
-                  size="small"
-                  @click.stop="deleteScenario(scen.scenario)"
-                />
-              </v-list-item-action>
-            </template>
-          </v-list-item>
+            <v-checkbox
+              v-if="showGroupAction"
+              :key="scen.key"
+              v-model="checkedScenarios"
+              :value="scen.scenario"
+              class="checkbox"
+              density="compact"
+              :hide-details="true"
+              @click.stop
+            />
+            <v-list-item
+              :id="scen.key"
+              :key="scen.key"
+              :value="scen.key"
+              class="list-item"
+              lines="two"
+              :disabled="showGroupAction"
+              @click="(e)=>selectScenario(e,scen)"
+              @mouseenter="mouseOn(scen)"
+              @mouseleave="mouseOff()"
+            >
+              <v-list-item-title class="name-wrap">
+                {{ scen.scenario }}
+              </v-list-item-title>
+              <v-list-item-subtitle>
+                {{ scen.lastModified }}
+              </v-list-item-subtitle>
+              <v-list-item-subtitle>
+                {{ scen.userEmail }}
+              </v-list-item-subtitle>
+              <template v-slot:append>
+                <v-list-item-action end>
+                  <v-btn
+                    v-if="modelScen === scen.key && !scen.protected"
+                    variant="text"
+                    icon="fas fa-pen"
+                    size="small"
+                    @click.stop="renameProject"
+                  />
+                  <v-btn
+                    variant="text"
+                    icon="fas fa-copy"
+                    size="small"
+                    @click.stop="copyProject(scen.scenario)"
+                  />
+                  <v-btn
+                    variant="text"
+                    :icon=" scen.protected? 'fas fa-lock':'fas fa-trash'"
+                    :disabled="(scen.key === modelScen) || (scen.protected)"
+                    size="small"
+                    @click.stop="deleteScenario(scen.scenario)"
+                  />
+                </v-list-item-action>
+              </template>
+            </v-list-item>
+          </div>
         </template>
       </v-virtual-scroll>
     </div>
     <!--  -->
     <v-divider />
-    <div>
+    <div
+      v-if="showGroupAction"
+      class="mt-2 list"
+    >
+      <v-checkbox
+        v-if="!scenarioIsLoaded"
+        density="compact"
+        class="pr-2"
+        :indeterminate="true"
+        :hide-details="true"
+        @click.stop="()=>checkedScenarios=[]"
+      >
+        <v-tooltip
+          activator="parent"
+          location="top"
+          open-delay="250"
+        >
+          {{ $gettext('deselect all') }}
+        </v-tooltip>
+      </v-checkbox>
+
       <v-btn
-        width="100%"
-        class="mt-2"
+        :prepend-icon="'fas fa-download'"
+        @click="downloadSelected"
+      >
+        {{ $gettext('download all') }}
+      </v-btn>
+    </div>
+    <div
+      v-else
+      class="list"
+    >
+      <v-checkbox
+        density="compact"
+        class="pr-2"
+        :disabled="scenarioIsLoaded"
+        :hide-details="true"
+        @click.stop="()=>showGroupAction=true"
+      >
+        <v-tooltip
+          activator="parent"
+          location="top"
+          open-delay="250"
+        >
+          {{ $gettext('Select multiple') }}
+        </v-tooltip>
+      </v-checkbox>
+      <v-btn
+        width="90%"
         prepend-icon="fa-solid fa-cloud-arrow-up"
         @click="createProject"
       >
@@ -596,22 +689,11 @@ async function selectModel(v: string) {
   </div>
 
   <PromiseDialog
-    ref="selectDialog"
-    :title="modelScen === `${localModel}${localScen}`? $gettext('Unload Scenario?'): $gettext('Load %{sc} ?', {sc: String(localScen)})"
+    ref="dialogRef"
     confirm-color="primary"
-    :confirm-button="$gettext('Yes')"
-    :cancel-button="$gettext('No')"
-  >
-    {{ $gettext('Any unsaved changes to %{sc} will be lost', {sc: String(storeScenario)}) }}
-  </PromiseDialog>
-
-  <PromiseDialog
-    ref="deleteDialog"
     v-bind="dialogProps"
-    confirm-color="error"
-  >
-    {{ $gettext('The scenario will be permanently deleted') }}
-  </PromiseDialog>
+  />
+
   <PromiseDialog
     ref="copyDialog"
     v-bind="dialogProps"
@@ -664,9 +746,11 @@ async function selectModel(v: string) {
   opacity:1;
   background-color: rgb(var(--v-theme-primary));
 }
+.list{
+  display: flex;
+}
 .list-item{
-  width:100%;
-  min-width: 100%;
+  flex:1;
   border-top: 1px solid rgb(var(--v-theme-lightgrey));
 
 }

@@ -1,11 +1,11 @@
-import { baseLineString, basePoint, GeoJson, GeoJsonFeatures, LineStringFeatures, LineStringGeoJson, LineStringGeometry, PointFeatures, PointGeoJson } from '@src/types/geojson'
-import { Attributes, AttributeTypes, LngLat, NonEmptyArray, SpeedTimeMethod } from '@src/types/typesStore'
+import { baseLineString, basePoint, GeoJson, GeoJsonFeatures, LineStringFeatures, LineStringGeoJson, LineStringGeometry, PointFeatures, PointGeoJson, PointGeometry } from '@src/types/geojson'
+import { Attributes, AttributeTypes, EditMap, IndexingMethod, LngLat, NonEmptyArray, SpeedTimeMethod } from '@src/types/typesStore'
 import short from 'short-uuid'
 
 import length from '@turf/length'
 import nearestPointOnLine from '@turf/nearest-point-on-line'
 import { lineString, point as Point } from '@turf/helpers'
-import { round } from './utils'
+import { cap, round } from './utils'
 import { cloneDeep } from 'lodash'
 const secPerHour = 3600
 
@@ -18,18 +18,23 @@ export function initLengthTimeSpeed(links: LineStringGeoJson, variants: NonEmpty
     variants.forEach(v => {
       // if speed in provided get time
       if (feature.properties[`speed${v}`]) {
-        const time = distance / Number(feature.properties[`speed${v}`]) * secPerHour // secs (km / km/h) * secPerHour
-        feature.properties[`time${v}`] = round(time, 0)// rounded to 0 decimals
+        const speed = Number(feature.properties[`speed${v}`])
+        const time = distance / speed * secPerHour // secs (km / km/h) * secPerHour
+        feature.properties[`speed${v}`] = cap(round(speed, 6))
+        feature.properties[`time${v}`] = cap(round(time, 0))
       // else if time is provided. get speed
       } else if (feature.properties[`time${v}`]) {
-        const speed = distance / Number(feature.properties[`time${v}`]) * secPerHour // Km/h  (km / secs) * secPerHour
-        feature.properties[`speed${v}`] = round(speed, 6)
+        const time = Number(feature.properties[`time${v}`])
+        const speed = distance / time * secPerHour // Km/h  (km / secs) * secPerHour
+        feature.properties[`speed${v}`] = cap(round(speed, 6))
+        feature.properties[`time${v}`] = cap(round(time, 0))
+
       // no time or speed. fix speed to 20kmh and calc time with this.
       } else {
         const speed = 20 // kmh
-        feature.properties[`speed${v}`] = speed
         const time = distance / speed * secPerHour // secs (km / km/h) * secPerHour
-        feature.properties[`time${v}`] = round(time, 0) // rounded to 0 decimals
+        feature.properties[`speed${v}`] = speed
+        feature.properties[`time${v}`] = cap(round(time, 0))
       }
     })
   })
@@ -73,10 +78,22 @@ export function getDefaultLink (defaultAttributes: Attributes[]): LineStringGeoJ
     return dict
   }, {})
 
-  const linkGeometry: LineStringGeometry = { coordinates: [[0, 0], [0, 0]], type: 'LineString' }
+  const geometry: LineStringGeometry = { coordinates: [[0, 0], [0, 0]], type: 'LineString' }
   const link = baseLineString()
-  link.features = [{ properties: properties, geometry: linkGeometry, type: 'Feature' }]
+  link.features = [{ properties: properties, geometry: geometry, type: 'Feature' }]
   return link
+}
+export function getDefaultNode (defaultAttributes: Attributes[]): PointGeoJson {
+  // empty trip, when its a newLine. those are the default Values.
+  const properties = defaultAttributes.reduce((dict: Record<string, any>, attr: Attributes) => {
+    dict[attr.name] = attr.value
+    return dict
+  }, {})
+
+  const geometry: PointGeometry = { coordinates: [0, 0], type: 'Point' }
+  const node = basePoint()
+  node.features = [{ properties: properties, geometry: geometry, type: 'Feature' }]
+  return node
 }
 
 export function getVariantsChoices(attributes: Attributes[]): NonEmptyArray<string> {
@@ -90,6 +107,7 @@ export function getVariantsChoices(attributes: Attributes[]): NonEmptyArray<stri
 }
 
 export function addDefaultValuesToVariants(attributes: Attributes[]) {
+  // get values like headway#AM and add the default value and type of headway
   const variantAttributes = attributes.filter(el => el.name.includes('#'))
   variantAttributes.forEach(attr => {
     const defaultName = attr.name.split('#')[0]
@@ -111,6 +129,7 @@ export function getBaseAttributesWithVariants(attributes: Attributes[]) {
 
 export function getAnchorGeojson(features: LineStringFeatures[]): PointGeoJson {
   const nodes = basePoint()
+  let i = 0
   features.filter(link => link.geometry.coordinates.length > 2).forEach(
     linkFeature => {
       const linkIndex = linkFeature.properties.index
@@ -118,7 +137,7 @@ export function getAnchorGeojson(features: LineStringFeatures[]): PointGeoJson {
       linkGeometry.forEach(
         (pt: number[], idx: number) => {
           const pointFeature: PointFeatures = {
-            properties: { index: short.generate(), linkIndex, coordinatedIndex: idx + 1 },
+            properties: { index: i++, linkIndex, coordinatedIndex: idx + 1 },
             geometry: { coordinates: pt, type: 'Point' },
             type: 'Feature',
           }
@@ -171,22 +190,39 @@ export function getType(value: unknown): AttributeTypes {
   else if (['number', 'bigint'].includes(type)) return 'Number'
   else return 'String'
 }
-// WIP
-// export function getNextAvailableIndex(allIndex: string[], desiredIndex: string): string {
-//   function toNumber(str: string): number {
-//     return Number(str.split('_')[1])
-//   }
-//   const used = new Set(allIndex.map(idx => toNumber(idx)))
-//   let index = toNumber(desiredIndex)
-//   const prefix = desiredIndex.split('_')[0]
-//   if (Number.isNaN(index)) return `${prefix}_${short.generate()}`
 
-//   while (used.has(index)) {
-//     index++
-//   }
+// indexing
 
-//   return `${prefix}_${index}`
-// }
+export function getNewIndex(desiredIndex: string, allIndex: string[], method: IndexingMethod) {
+  if (method === 'uuid') {
+    const prefix = desiredIndex.split('_')[0]
+    return getUUID(prefix)
+  } else {
+    return getNextAvailableIndex(desiredIndex, allIndex)
+  }
+}
+
+export function getUUID(prefix: string) {
+  // generate a short uuid index
+  return `${prefix}_${short.generate()}`
+}
+
+// type SnakeCase = `${string}_${string}`
+export function getNextAvailableIndex(desiredIndex: string, allIndex: string[]): string {
+  // generage an integger index, getting next available value (after desired index)
+  const toNumber = (str: string): number => Number(str.split('_')[1])
+
+  let index = toNumber(desiredIndex)
+  const prefix = desiredIndex.split('_')[0]
+  if (Number.isNaN(index)) return getUUID(prefix)
+
+  const used = new Set(allIndex.map(idx => toNumber(idx)))
+  while (used.has(index)) {
+    index++
+  }
+
+  return `${prefix}_${index}`
+}
 
 // commit functions
 
@@ -203,16 +239,19 @@ export function _deleteGeojsonFeatures(geojson: GeoJson, toDelete: Set<string>):
   return deleted
 }
 
-export function _editGeojsonFeatures(geojson: GeoJson, features: GeoJsonFeatures[]): GeoJsonFeatures[] {
-  // links or nodes
+export function _editGeojsonFeatures<T extends GeoJsonFeatures>(geojson: GeoJson, updateMap: EditMap<T>): EditMap<T> {
   // Create a map from index => modified feature and update every index in the map
-  const beforeFeatures: GeoJsonFeatures[] = []
-  const updateMap = new Map(features.map(feature => [feature.properties.index, feature]))
+  // update with a map, so we can update the index value (feature.properties.index)
+  const beforeMap: EditMap<T> = new Map()
+  // const updateMap = new Map(features.map(feature => [feature.properties.index, feature]))
   geojson.features.forEach(feature => {
     const index = feature.properties.index
-    if (updateMap.has(index)) {
-      beforeFeatures.push(cloneDeep(feature))
-      Object.assign(feature, updateMap.get(index)) }
+    const newFeature = updateMap.get(index) // faster than doing a if has then get. just get once
+    if (newFeature) {
+      const newIndex = newFeature.properties.index
+      beforeMap.set(newIndex, cloneDeep(feature) as T)
+      Object.assign(feature, newFeature)
+    }
   })
-  return beforeFeatures
+  return beforeMap
 }

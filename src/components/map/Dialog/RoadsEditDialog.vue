@@ -3,11 +3,9 @@
 import { useIndexStore } from '@src/store/index'
 import { userLinksStore } from '@src/store/rlinks'
 import { computed, onMounted, ref, watch, watchEffect } from 'vue'
-import attributesHints from '@constants/hints.js'
 import EditForm from '@src/components/common/EditForm.vue'
 import NewFieldForm from '@src/components/common/NewFieldForm.vue'
 import { useForm } from '@src/composables/UseForm'
-import { getForm, getGroupForm } from '@src/utils/utils'
 import { getDirection } from '@src/utils/spatial'
 import { GroupForm } from '@src/types/components'
 import { useGettext } from 'vue3-gettext'
@@ -16,13 +14,12 @@ import { baseUnits, rlinksConstantProperties, rlinksDefaultProperties, rnodesDef
 import DialogHeader from './DialogHeader.vue'
 import { AttributeTypes } from '@src/types/typesStore.ts'
 import { cloneDeep } from 'lodash'
+import { changeLengthTimeSpeed, getForm, getGroupForm, RulesFactory } from '@src/utils/form.ts'
 const { $gettext } = useGettext()
-
-type Dict = Record<string, string>
 
 const store = useIndexStore()
 const rlinksStore = userLinksStore()
-const { showDialog, action, selectedArr, changeLengthTimeSpeed } = useForm()
+const { showDialog, action, selectedArr } = useForm()
 
 const rlinks = computed(() => rlinksStore.rlinks)
 const lineAttributes = computed(() => rlinksStore.rlineAttributes)
@@ -34,21 +31,43 @@ const exclusionList = computed(() => Object.keys(editorForm.value[0]) || [])
 const editLinks = computed(() => action.value !== 'Edit rNode Info')
 
 const attributesChoices = computed(() => rlinksStore.rlinksAttributesChoices)
+
 const typesMap = computed(() => {
-  if (editLinks.value) return Object.fromEntries(rlinksStore.linksDefaultAttributes.map(el => [el.name, el.type]))
-  else return Object.fromEntries(rlinksStore.nodesDefaultAttributes.map(el => [el.name, el.type]))
+  if (editLinks.value) return rlinksStore.linkTypes
+  else return rlinksStore.nodeTypes
 })
 
-const attributeNonDeletable = computed(() => {
+const attributeNonDeletable = computed<string[]>(() => {
   if (editLinks.value) return [...rlinksDefaultProperties.map(el => el.name), ...reversedAttributes.value]
   else return [...rnodesDefaultProperties.map(el => el.name)]
 })
 
-const displayUnits = computed(() => store.displayUnits)
-const units = computed(() => baseUnits)
+const usedIndex = computed<Set<string>>(() => {
+  if (editLinks.value) return new Set(rlinks.value.features.map(el => el.properties.index))
+  else return new Set(rlinksStore.rnodes.features.map(el => el.properties.index))
+})
 
-const rules = {}
-const hints: Dict = attributesHints
+const displayUnits = computed(() => Object.assign(cloneDeep(baseUnits), store.displayUnits))
+
+const rules = computed(() => selectedArr.value.map(idx => {
+  const prefix = idx.split('_')[0] + '_'
+  return {
+    index: [
+      RulesFactory.unique(idx, usedIndex.value),
+      RulesFactory.prefix(prefix),
+      //  check that all indexes are differents (only needed for 1 of the form. done too all for simplicity)
+      () => {
+        const uniqueIndexes = new Set(editorForm.value.map(form => form.index?.value))
+        return (uniqueIndexes.size === editorForm.value.length) || $gettext('indexes must be different')
+      },
+
+    ],
+  }
+}),
+)
+
+const hints = computed(() => store.hints)
+
 const formRef = ref()
 
 const editorForm = ref<GroupForm[]>([])
@@ -73,6 +92,15 @@ function init() {
 
 const linkDir = ref<number[]>([]) // to put 2 direction per form
 
+const combinedKeys = computed(() => {
+  return lineAttributes.value.reduce((acc: string[], key: string) => {
+    acc.push(key)
+    const rKey = key + '_r'
+    if (reversedAttributes.value.includes(rKey)) acc.push(rKey)
+    return acc
+  }, [])
+})
+
 function createForm() {
   let disabled: string[] = []
   let features: LineStringFeatures[] = []
@@ -85,35 +113,36 @@ function createForm() {
   switch (action.value) {
     case 'Edit rLink Info':
       features = rlinks.value.features.filter(link => selectedSet.has(link.properties.index))
-      disabled = ['a', 'b', 'index', 'length']
+      disabled = ['a', 'b', 'length', 'turn_restrictions']
       editorForm.value = []
       selectedArr.value.forEach(index => {
         const feature = features.filter(link => link.properties.index === index)[0]
-        const form = getForm(feature, lineAttributes.value, disabled)
         linkDir.value.push(getDirection(feature.geometry.coordinates))
         if (feature.properties.oneway === '0') {
-          const rform = getForm(feature, reversedAttributes.value, disabled)
+          // both direction ordered combinedKeys
+          const combinedForm = getForm(feature.properties, combinedKeys.value, disabled)
           // group together both direction
           reversedAttributes.value.forEach(key => {
-            rform[key].grouped = true
-            form[key.slice(0, -2)].grouped = true
+            combinedForm[key].grouped = true
+            combinedForm[key.slice(0, -2)].grouped = true
           })
-          editorForm.value.push({ ...form, ...rform })
+          editorForm.value.push(combinedForm)
         } else {
+          const form = getForm(feature.properties, lineAttributes.value, disabled)
           editorForm.value.push(form)
         }
       })
       break
     case 'Edit Road Group Info':
       features = rlinks.value.features.filter(link => selectedSet.has(link.properties.index))
-      disabled = ['index', 'length', 'time', 'a', 'b']
+      disabled = ['a', 'b', 'length', 'turn_restrictions', 'index', 'time']
       editorForm.value = [getGroupForm(features, lineAttributes.value, disabled)]
       break
 
     case 'Edit rNode Info':
       const selectedNode = selectedArr.value[0]
       const nodeFeatures = rlinksStore.rnodes.features.filter((node) => node.properties.index === selectedNode)
-      disabled = ['index', 'route_width']
+      disabled = []
       editorForm.value = [getGroupForm(nodeFeatures, rnodeAttributes.value, disabled)]
 
       break
@@ -122,7 +151,7 @@ function createForm() {
   }
 }
 
-async function submitForm() {
+async function submitForm(quitAfter = false) {
   const resp = await Promise.all(formRef.value.map((f: any) => f.validate()))
   if (resp.includes(false)) { return false }
   switch (action.value) {
@@ -136,17 +165,19 @@ async function submitForm() {
       rlinksStore.editNodeInfo({ selectedArr: selectedArr.value, infoArr: editorForm.value })
       break
   }
+  // If i call this in a function after await submitForm(). Mapbox wont update properly.
+  // I dont know why, maybe its a new bug mapbox
+  if (quitAfter) quit()
   return true
 }
 function quit() {
   showDialog.value = false
+
+  store.changeNotification({ text: $gettext('modification applied'), autoClose: true, color: 'success' })
 }
 
-async function saveAndQuit() {
-  await submitForm()
-  showDialog.value = false
-  store.changeNotification(
-    { text: $gettext('modification applied'), autoClose: true, color: 'success' })
+function saveAndQuit() {
+  submitForm(true)
 }
 
 // add
@@ -218,7 +249,10 @@ const selectedVariant = computed({
 
 const selectedPrefix = ref<string>('')
 
-const variantChoices = computed(() => rlinksStore.variantChoice)
+const variantChoices = computed(() => {
+  const variants = rlinksStore.variantChoice
+  return variants.length > 1 ? ['', ...variants] : variants
+})
 
 const prefixesChoice = computed(() => {
   let prefixes = []
@@ -293,9 +327,9 @@ watchEffect(() => {
               :show-hint="showHint"
               :show-delete-option="idx === 0 ? showDeleteOption:false"
               :hints="hints"
-              :units="units"
               :display-units="displayUnits"
-              :rules="rules"
+              :units="baseUnits"
+              :rules="rules[idx]"
               :attribute-non-deletable="attributeNonDeletable"
               :attributes-choices="attributesChoices"
               :types="typesMap"
@@ -354,7 +388,7 @@ watchEffect(() => {
 }
 .arrows-container{
   display: flex;
-  padding: 0rem 1rem 1rem 1rem ;
+  padding: 0 1rem 1rem ;
   justify-content: space-between;
   align-items: center; /* optional, vertical alignment */
   font-size: large;

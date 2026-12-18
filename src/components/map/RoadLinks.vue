@@ -14,9 +14,12 @@ const { $gettext } = useGettext()
 import { useForm } from '@src/composables/UseForm'
 import { getAnchorGeojson } from '@src/utils/network'
 import { ActionClickRoad, ContextMenuRoad, CustomMapEvent, HoverStateRoad, MapSelectorEvent } from '@src/types/mapbox'
-import { baseLineString, basePoint, createLinestringFeature, GeoJsonFeatures, LineStringFeatures, LineStringGeoJson, PointFeatures } from '@src/types/geojson'
+import { baseLineString, basePoint, createLinestringFeature,
+  GeoJsonFeatures, LineStringFeatures, LineStringGeoJson, PointFeatures } from '@src/types/geojson'
 import { RoadsAction, UpdateFeatures } from '@src/types/typesStore'
 import RoadLinksDraw from './RoadLinksDraw.vue'
+import { getDifference, setsAreEqual } from '@src/utils/utils.ts'
+import EditTurnDialog from './turnEditor/EditTurnDialog.vue'
 const { openDialog, showDialog } = useForm()
 
 interface Props {
@@ -28,9 +31,9 @@ const { map, isEditorMode } = toRefs(props)
 
 const store = useIndexStore()
 const rlinksStore = userLinksStore()
-
+//
 // ctrl-z
-
+//
 onMounted(() => {
   document.addEventListener('keydown', handleKeydown)
 })
@@ -54,6 +57,8 @@ function handleKeydown(event: KeyboardEvent) {
     drawMode.value = false
   }
 }
+
+// init
 
 onMounted(() => {
   if (map.value.getLayer('links')) {
@@ -82,6 +87,7 @@ onBeforeUnmount(() => {
   // remove arrow layer first as it depend on rlink layer
   map.value.removeLayer('arrow-rlinks')
   map.value.removeLayer('static-rlinks')
+  // map.value.removeLayer('rnodes-symbol')
 })
 
 const isRoadMode = computed(() => rlinksStore.editionMode)
@@ -90,6 +96,10 @@ watch(isRoadMode, () => init())
 onUnmounted(() => {
   if (isRoadMode.value) { rlinksStore.cancelEdition() } // if page change. we cancel.
 })
+
+//
+// links / nodes update
+//
 
 const rlinks = computed(() => rlinksStore.rlinks)
 const rnodes = computed(() => rlinksStore.rnodes)
@@ -116,9 +126,7 @@ function init() {
   setFilter()
 }
 
-type NetworkFeature = (LineStringFeatures | PointFeatures | UpdateFeatures)
-
-function updateData(source: 'rlinks' | 'rnodes', array: NetworkFeature[]) {
+function updateData(source: 'rlinks' | 'rnodes', array: UpdateFeatures[]) {
   // update features. if properties is not provided: ex: {type:'Feature',id:'link_1'}. will delete
   if (array.length === 0) return
   const mapSource = map.value.getSource(source) as GeoJSONSource
@@ -131,7 +139,6 @@ const updateNodes = computed(() => rlinksStore.updateNodes)
 watch(updateLinks, list => updateData('rlinks', list))
 watch(updateNodes, list => updateData('rnodes', list))
 
-const selectedPopupContent = computed(() => store.roadsPopupContent)
 //
 // filtering
 //
@@ -150,9 +157,9 @@ watch(filterValues, () => {
 }, { deep: true })
 
 watch(visibleNodesIndex, (oldVal, newVal) => {
-  if (oldVal.size !== newVal.size) {
-    setFilter()
-  }
+  if (setsAreEqual(oldVal, newVal)) return
+  // else
+  setFilter()
 })
 
 async function setFilter() {
@@ -240,6 +247,10 @@ watch(isRoadMode, (val) => {
   }
 })
 
+//
+// map interections
+//
+
 const popup = ref <Popup>()
 const disablePopup = ref(false)
 
@@ -259,6 +270,8 @@ watch(hoveredStateId, (newVal, oldVal) => {
 })
 
 // hovering
+const selectedPopupContent = computed(() => store.roadsPopupContent)
+
 function setPopup(coords: LngLat, feature: any) {
   if (popup.value?.isOpen()) popup.value.remove()
   if (!disablePopup.value && selectedPopupContent.value.length > 0) {
@@ -332,15 +345,24 @@ const contextMenu = ref<ContextMenuRoad>({
   type: null, // link of node
 
 })
-
+const showTurnDialog = ref(false)
 function actionClick (event: ActionClickRoad) {
-  if (['Delete rLink', 'Delete Selected'].includes(event.action)) {
+  if (event.action === 'Delete rLink') {
     rlinksStore.deleteLink(event.feature)
-    // emit this click to remove the drawlink.
-  } else {
-    // edit rlinks info
-    const action = event.action as RoadsAction
-    openDialog({ action: action, selectedArr: Array.from(event.feature), lingering: true, type: 'road' })
+  } else if (event.action === 'Delete Selected') {
+    rlinksStore.deleteLink([...selectedIds.value])
+  } else if (event.action === 'Edit Turn Restrictions') {
+    showTurnDialog.value = true
+  }
+  else {
+    // edit rlinks info, rnodes info. group info
+    const action = event.action as RoadsAction// 'Edit Road Group Info' 'Edit rLink Info' 'Edit rNode Info'
+    if (event.action === 'Edit Road Group Info') {
+      // dont use the one in event, as other component could change selectedIds.
+      openDialog({ action: action, selectedArr: Array.from(selectedIds.value), lingering: true, type: 'road' })
+    } else {
+      openDialog({ action: action, selectedArr: Array.from(event.feature), lingering: true, type: 'road' })
+    }
   }
   contextMenu.value.showed = false
   deselectAll()
@@ -357,8 +379,14 @@ function contextMenuNode (event: CustomMapEvent) {
     if (selectedFeature.value.length > 0) {
       const point = selectedFeature.value[0] as PointFeatures
       if (hoveredStateId.value?.layerId === 'rnodes') {
-        const index = point.properties.index
-        openDialog({ action: 'Edit rNode Info', selectedArr: [index], lingering: true, type: 'road' })
+        const index = point.properties.index as string
+        contextMenu.value.ids = cloneDeep([index])
+        contextMenu.value.actions = [
+          { name: 'Edit rNode Info', text: $gettext('Edit rNode Info') },
+          { name: 'Edit Turn Restrictions', text: $gettext('Edit Turn Restrictions') },
+        ]
+        contextMenu.value.coordinates = [event.mapboxEvent.lngLat.lng, event.mapboxEvent.lngLat.lat]
+        contextMenu.value.showed = true
       } else if (hoveredStateId.value?.layerId === 'anchorrNodes') {
         rlinksStore.deleteAnchorNode({
           linkIndex: point.properties.linkIndex,
@@ -369,24 +397,23 @@ function contextMenuNode (event: CustomMapEvent) {
   }
 }
 // list (set) of selected RoadLinks when selecting multiple with righ click.
-const selectedIds = ref<Set<string>>(new Set([]))
+import { useSelected } from '@src/composables/UseSelect.ts'
+const { selectedIds } = useSelected()
 
-function toggleSelected(val: boolean) {
-  selectedIds.value.forEach(id => {
-    map.value.setFeatureState(
-      { source: 'rlinks', id: id },
-      { select: val },
-    )
-  })
-}
+watch(selectedIds, (newVal, oldVal) => {
+  const added = getDifference(newVal, oldVal)
+  const removed = getDifference(oldVal, newVal)
+  removed.forEach(id => map.value.setFeatureState({ source: 'rlinks', id: id }, { select: false }))
+  added.forEach(id => map.value.setFeatureState({ source: 'rlinks', id: id }, { select: true }))
+})
 
 function deselectAll() {
-  toggleSelected(false)
   selectedIds.value = new Set([])
   contextMenu.value.showed = false
 }
 
 function rightClickOnMap(event: MapMouseEvent) {
+  if (!isRoadMode.value) return
   if (!event.originalEvent.ctrlKey && event.originalEvent.button === 2) {
     deselectAll()
   }
@@ -404,17 +431,17 @@ onBeforeUnmount(() => {
 // if someting is selected.
 
 function linkRightClick (event: CustomMapEvent) {
+  const ctrl = event.mapboxEvent.originalEvent.ctrlKey
+
   if (isRoadMode.value && hoveredStateId.value?.layerId === 'rlinks') {
-    if (!contextMenu.value.showed) {
+    if (!contextMenu.value.showed && !ctrl) {
       contextMenu.value.coordinates = [event.mapboxEvent.lngLat.lng, event.mapboxEvent.lngLat.lat]
     }
     contextMenu.value.showed = true
 
-    const ctrl = event.mapboxEvent.originalEvent.ctrlKey
     if (ctrl) {
       selectedIds.value = new Set([...selectedIds.value, ...hoveredStateId.value.id])
-      toggleSelected(true)
-      contextMenu.value.ids = [...cloneDeep(selectedIds.value)]
+      // contextMenu.value.ids = [...selectedIds.value] will direcrtly use selectedIds on confirm
       contextMenu.value.actions
           = [
           { name: 'Edit Road Group Info', text: $gettext('Edit selected Info') },
@@ -422,7 +449,6 @@ function linkRightClick (event: CustomMapEvent) {
         ]
     }
     else {
-      toggleSelected(false)
       selectedIds.value = new Set([])
       contextMenu.value.ids = cloneDeep(hoveredStateId.value.id)
       contextMenu.value.actions = [
@@ -438,16 +464,14 @@ function contextMenuSelection (event: MapSelectorEvent) {
   if (ctrl) {
     selectedIds.value = new Set([...selectedIds.value, ...event.selectedId])
   } else {
-    toggleSelected(false)
     selectedIds.value = event.selectedId
   }
-  toggleSelected(true)
 
   if (selectedIds.value.size > 0) {
     contextMenu.value.showed = true
     // put it in the navbar popup
     contextMenu.value.coordinates = null
-    contextMenu.value.ids = [...cloneDeep(selectedIds.value)]
+    // contextMenu.value.ids = [...selectedIds.value] will direcrtly use selectedIds on confirm
     contextMenu.value.actions
           = [
         { name: 'Edit Road Group Info', text: $gettext('Edit selected Info') },
@@ -566,7 +590,11 @@ function stopMovingAnchor() {
   map.value.off('mouseup', stopMovingAnchor)
 }
 
-const cyclewayMode = computed(() => { return store.cyclewayMode })
+//
+// Cycleway
+//
+
+const cyclewayMode = computed(() => rlinksStore.cyclewayMode)
 
 const ArrowSizeCondition = computed(() => {
   // when we want to show the cycleway direction.
@@ -640,6 +668,40 @@ const ArrowDirCondition = computed(() => {
   }
 })
 
+//
+// nodes (Turn Restrictions Centroid)
+//
+
+import { useTheme } from 'vuetify'
+const theme = useTheme()
+const WHITE = theme.current.value.colors.white
+const ACCENT = theme.current.value.colors.accent
+const BLACK = theme.current.value.colors.black
+const showTurnRestrictions = computed(() => rlinksStore.showTurnRestrictions)
+
+const restrictedNodes = computed<string[]>(() => {
+  if (!showTurnRestrictions.value) return []
+  const turnRestrictionProps = rlinksStore.variantChoice.map(variant => `turn_restrictions${variant}`)
+  const filtered = rlinks.value.features.filter(link => turnRestrictionProps.some(prop => link.properties[prop]))
+  const nodes = filtered.map(link => link.properties.b)
+  return nodes
+})
+const isCentroid = ['boolean', ['get', 'isCentroid'], false]
+const isRestricted = computed(() => ['in', ['get', 'index'], ['literal', restrictedNodes.value]])
+const circleColorExpr = ['case', isCentroid, WHITE, ACCENT]
+const circleStrokeExpr = computed(() => ['case', isRestricted.value, 'red', ['case', isCentroid, BLACK, WHITE]])
+
+// flyto
+import { useFlyTo } from '@src/composables/useFlyTo.ts'
+const { flyToId, flyTo } = useFlyTo()
+watch(flyToId, (val) => {
+  if (val) {
+    // == because we may compare string to number. (should cast to string?)
+    const features = rlinks.value.features.filter(el => el.properties[filterCat.value] == val)
+    flyTo(map, features)
+    flyToId.value = null // reset. so if we reclick the same, we rexzoom
+  }
+})
 </script>
 <template>
   <section>
@@ -766,7 +828,6 @@ const ArrowDirCondition = computed(() => {
         type: 'geojson',
         dynamic: true,
         data: rnodes,
-        buffer: 0,
         promoteId: 'index',
       }"
       layer-id="rnodes"
@@ -774,8 +835,8 @@ const ArrowDirCondition = computed(() => {
         type: 'circle',
         minzoom: minZoom.nodes,
         paint: {
-          'circle-color': ['case', ['get', 'isCentroid'], $vuetify.theme.current.colors.white, $vuetify.theme.current.colors.accent],
-          'circle-stroke-color':['case', ['get', 'isCentroid'], $vuetify.theme.current.colors.black, $vuetify.theme.current.colors.white,],
+          'circle-color': circleColorExpr,
+          'circle-stroke-color':circleStrokeExpr,
           'circle-stroke-width': 1,
           'circle-radius': ['case', ['boolean', ['feature-state', 'hover'], false], 6*width, 3*width],
           'circle-blur': ['case', ['boolean', ['feature-state', 'hover'], false], 0.3, 0]
@@ -852,9 +913,11 @@ const ArrowDirCondition = computed(() => {
       :close-button="false"
       :coordinates="contextMenu.coordinates"
       timeout="-1"
-      class="snackbar"
+      location="top"
     >
-      <v-list density="compact">
+      <v-list
+        density="compact"
+      >
         <v-list-item
           v-for="(action,key) in contextMenu.actions"
           :key="key"
@@ -870,7 +933,13 @@ const ArrowDirCondition = computed(() => {
         </v-list-item>
       </v-list>
     </v-snackbar>
+    <EditTurnDialog
+      v-if="showTurnDialog"
+      v-model="showTurnDialog"
+      :node-id="contextMenu.ids[0]"
+    />
   </section>
 </template>
 <style lang="scss" scoped>
+
 </style>

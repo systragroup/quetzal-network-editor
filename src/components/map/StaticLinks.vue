@@ -1,15 +1,14 @@
 <!-- eslint-disable no-return-assign -->
 <script setup lang="ts">
-import { MglGeojsonLayer, MglPopup, MglImageLayer } from 'vue-mapbox3'
-import mapboxgl, { GeoJSONSource, Map, MapMouseEvent, PointLike, Popup } from 'mapbox-gl'
-import { deleteUnusedNodes } from '@src/utils/utils'
+import { MglGeojsonLayer, MglPopup } from 'vue-mapbox3'
+import mapboxgl, { GeoJSONSource, MapMouseEvent, PointLike, Popup } from 'mapbox-gl'
 import { useIndexStore } from '@src/store/index'
 import { useLinksStore } from '@src/store/links'
 import { computed, ref, watch, toRefs, onMounted } from 'vue'
-import { useHighlight } from '../../composables/useHighlight'
-import { baseLineString, basePoint, LineStringFeatures } from '@src/types/geojson'
+import { useHighlight } from '@src/composables/useHighlight'
+import { baseLineString, basePoint, lightenFeature, LineStringFeatures } from '@src/types/geojson'
 interface Props {
-  map: Map
+  map: mapboxgl.Map
   isEditorMode: boolean
   mode: 'pt' | 'road' | 'od'
 }
@@ -50,53 +49,83 @@ watch(mode, (val) => {
   contextMenu.value.showed = false
 }, { immediate: true })
 
-const links = computed(() => { return linksStore.links })
-const nodes = computed(() => { return linksStore.nodes })
-const selectedPopupContent = computed(() => { return store.linksPopupContent })
-const showedTrips = computed(() => new Set(linksStore.selectedTrips))
-watch(showedTrips, () => { setHiddenFeatures() })
+const links = computed(() => linksStore.links)
+const nodes = computed(() => linksStore.nodes)
+const visibleNodes = computed(() => linksStore.visibleNodes)
+const selectedPopupContent = computed(() => store.linksPopupContent)
 
-const visibleNodes = ref(basePoint())
-const visibleLinks = ref(baseLineString())
+const showedTrips = computed(() => new Set(linksStore.selectedTrips))
+watch(showedTrips, () => setFilter())
+
+const updateLinks = computed(() => linksStore.updateLinks)
+watch(updateLinks, () => initLayers(), { deep: true })
+
+onMounted(() => {
+  initLayers()
+})
 
 const selectedFeatures = ref<LineStringFeatures[]>([])
 
-onMounted(() => {
-  setHiddenFeatures()
-})
+const visibleNodesIndex = ref<Set<string>>(new Set([]))
 
-function setHiddenFeatures () {
-  // get visible links and nodes.
-  visibleLinks.value.features = links.value.features.filter(link => showedTrips.value.has(link.properties.trip_id))
-  visibleNodes.value.features = deleteUnusedNodes(visibleNodes.value, visibleLinks.value)
+async function setFilter() {
+  getVisibleNodes()
+  const linksFilter = [
+    'in',
+    ['to-string', ['get', 'trip_id']],
+    ['literal', [...showedTrips.value]],
+  ]
+  map.value.setFilter('links', linksFilter)
 
-  // get all unique width
-  const widthArr = [...new Set(visibleLinks.value.features.map(item => Number(item.properties.route_width)))]
-  // create a dict {width:[node_index]}
-  const widthDict: Record<string, Set<number>> = {}
-  widthArr.forEach(key => widthDict[key] = new Set())
-  visibleLinks.value.features.map(item =>
-    [item.properties.a, item.properties.b].forEach(
-      node => widthDict[Number(item.properties.route_width)].add(node)))
-  // remove duplicated nodes. only keep larger one (if node_1 is in a line of size 5 and 3, only keep the 5 one.)
-  let totSet = new Set()
-  for (let i = 0; i < widthArr.length - 1; i++) {
-    const a = widthDict[widthArr[i + 1]]
-    const b = widthDict[widthArr[i]]
-    totSet = new Set([...totSet, ...b])
-    widthDict[widthArr[i + 1]] = new Set([...a].filter(x => !totSet.has(x)))
-  }
-  // for each width, get the nodes and add the width to the properties for rendering.
-  widthArr.forEach(key => {
-    const newNodes = nodes.value.features.filter(node => widthDict[key].has(node.properties.index))
-    newNodes.map(node => node.properties.route_width = key)
-    visibleNodes.value.features.push(...newNodes)
+  map.value.setFilter('nodes', [
+    'in',
+    ['get', 'index'],
+    ['literal', [...visibleNodesIndex.value]],
+  ])
+  await waitMapRender()
+}
+
+function waitMapRender() {
+  return new Promise<void>((resolve) => {
+    map.value.once('idle', () => {
+      resolve()
+    })
   })
-  linksStore.setVisibleNodes(visibleNodes.value)
+}
+
+function getVisibleNodes() {
+  // get visible links and nodes.
+  const visibleLinks = links.value.features.filter(link => showedTrips.value.has(link.properties.trip_id))
+
+  // get node with from the biggest links with this node
+  let widthMap: Map<string, number> = new Map()
+  visibleLinks.forEach(link => {
+    const linkWidth: number = Number(link.properties.route_width) || 3
+    for (const node of [link.properties.a, link.properties.b]) {
+      const actualWidth = widthMap.get(node) || -1
+      if (linkWidth > actualWidth) widthMap.set(node, linkWidth)
+    }
+  })
+  const nodeSet = new Set(widthMap.keys())
+  visibleNodesIndex.value = nodeSet
+  const filteredNodes = basePoint()
+  filteredNodes.features = nodes.value.features.filter(node => nodeSet.has(node.properties.index))
+  linksStore.setVisibleNodes(filteredNodes)
+
+  for (const [index, width] of widthMap.entries()) {
+    map.value.setFeatureState({ source: 'nodes', id: index }, { route_width: width })
+  }
+}
+
+function initLayers () {
+  const filteredLinks = baseLineString()
+  const keys = ['a', 'b', 'index', 'trip_id', 'route_width', 'route_color']
+  filteredLinks.features = links.value.features.map(feature => lightenFeature(feature, keys))
   const linkSource = map.value.getSource('links') as GeoJSONSource
-  if (linkSource) linkSource.setData(visibleLinks.value)
+  if (linkSource) linkSource.setData(filteredLinks)
   const nodeSource = map.value.getSource('nodes') as GeoJSONSource
   if (nodeSource) nodeSource.setData(visibleNodes.value)
+  setFilter()
 }
 
 const popup = ref<Popup>()
@@ -105,7 +134,8 @@ function enterLink (event: CustomMapEvent) {
   event.map.getCanvas().style.cursor = 'pointer'
   const features = event.mapboxEvent.features
   if (features) {
-    selectedFeatures.value = features as LineStringFeatures[]
+    const ids = new Set(features.map(el => el.id))
+    selectedFeatures.value = links.value.features.filter(el => ids.has(el.properties.index))
   }
   if (popup.value?.isOpen()) popup.value.remove() // make sure there is no popup before creating one.
   if (selectedPopupContent.value.length > 0) { // do not show popup if nothing is selected (selectedPopupContent)
@@ -175,7 +205,7 @@ function rightClick (event: CustomMapEvent) {
 
 import { useForm } from '@src/composables/UseForm'
 import { CustomMapEvent } from '@src/types/mapbox'
-import { cloneDeep } from 'lodash'
+
 const { openDialog } = useForm()
 
 function editLineProperties (selectedTrip: string) {
@@ -183,30 +213,23 @@ function editLineProperties (selectedTrip: string) {
   openDialog({ action: 'Edit Line Info', selectedArr: [selectedTrip], lingering: false, type: 'pt' })
 }
 
-const { highlightTrip, setHighlightTrip, getColor } = useHighlight()
-
 function contextMenuClick(trip: string) {
   if (contextMenu.value.action === 'editProperties') {
     editLineProperties(trip)
     contextMenu.value.showed = false
-    setHighlightTrip(null)
   }
   else if (contextMenu.value.action === 'editTrip') {
     linksStore.setEditorTrip(trip)
     contextMenu.value.showed = false
-    setHighlightTrip(null)
   }
 }
 
-const highlightColor = ref<string>(getColor(undefined))
-
-watch(highlightTrip, (trip) => {
-  const highlightLinks = baseLineString()
-  const selected = cloneDeep(visibleLinks.value.features.filter(el => el.properties.trip_id === trip))
-  highlightLinks.features = selected
-  highlightColor.value = getColor(selected[0]?.properties.route_color)
-  const source = map.value.getSource('highlightLink') as GeoJSONSource
-  if (source) source.setData(highlightLinks)
+// Highlight
+const { highlightTrip, setHighlightTrip, setHighlightData, initLayer } = useHighlight()
+onMounted(() => initLayer(map.value))
+watch(highlightTrip, async (trip) => {
+  const features = links.value.features.filter(el => el.properties.trip_id === trip)
+  setHighlightData(features)
 })
 
 </script>
@@ -217,7 +240,7 @@ watch(highlightTrip, (trip) => {
       :reactive="false"
       :source="{
         type: 'geojson',
-        data: visibleLinks,
+        data: baseLineString(),
         buffer: 0,
         promoteId: 'index',
       }"
@@ -226,7 +249,6 @@ watch(highlightTrip, (trip) => {
         interactive: true,
         type: 'line',
         minzoom: 1,
-        maxzoom: 18,
         paint: {
           'line-color': ['case', ['has', 'route_color'], ['concat', '#', ['get', 'route_color']], $vuetify.theme.current.colors.linksprimary],
           'line-opacity': ['case', ['boolean', isEditorMode, false], 0.1, 1],
@@ -250,7 +272,7 @@ watch(highlightTrip, (trip) => {
       :reactive="false"
       :source="{
         type: 'geojson',
-        data: visibleNodes,
+        data: basePoint(),
         buffer: 0,
         promoteId: 'index',
       }"
@@ -259,59 +281,16 @@ watch(highlightTrip, (trip) => {
         interactive: true,
         type: 'circle',
         minzoom: 12,
-        maxzoom: 18,
         paint: {
           'circle-color': ['case', ['boolean', isEditorMode, false],$vuetify.theme.current.colors.mediumgrey, $vuetify.theme.current.colors.accent],
           'circle-stroke-color': $vuetify.theme.current.colors.white,
           'circle-stroke-width': 1,
-          'circle-radius': ['case', ['has', 'route_width'],
-                            ['case', ['to-boolean', ['to-number', ['get', 'route_width']]],
-                             ['to-number', ['get', 'route_width']],
-                             3], 3],
-        },
-      }"
-    />
-    <MglGeojsonLayer
-      source-id="highlightLink"
-      :reactive="false"
-      :source="{
-        type: 'geojson',
-        data: baseLineString(),
-      }"
-      layer-id="highlightLink"
-      :layer="{
-        type: 'line',
-        minzoom: 1,
-        maxzoom: 18,
-        paint: {
-          'line-color': highlightColor,
-          'line-opacity': 1,
-          'line-width': 5,
+          'circle-radius': ['coalesce', ['feature-state', 'route_width'], 3]
+
         },
       }"
     />
 
-    <MglImageLayer
-      source-id="highlightLink"
-      type="symbol"
-      source="highlightLink"
-      layer-id="highlight-arrow-layer"
-      :layer="{
-        type: 'symbol',
-        minzoom: 5,
-        layout: {
-          'symbol-placement': 'line',
-          'symbol-spacing': 30,
-          'icon-ignore-placement': true,
-          'icon-image':'arrow',
-          'icon-size': 0.5,
-          'icon-rotate': 90
-        },
-        paint: {
-          'icon-color':highlightColor,
-        }
-      }"
-    />
     <MglPopup
       :close-button="false"
       :showed="contextMenu.showed"

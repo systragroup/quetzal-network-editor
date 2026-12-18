@@ -266,7 +266,7 @@ function cancel () {
           <v-select
             v-model="parameters[0].value"
             variant="underlined"
-            :items="featureChoices.sort()"
+            :items="featureChoices.toSorted()"
             :label="$gettext(parameters[0].name)"
             :hint="showHint? $gettext(parameters[0].hint): ''"
             :persistent-hint="showHint"
@@ -401,7 +401,7 @@ function cancel () {
           <v-select
             v-model="parameters[15].value"
             variant="underlined"
-            :items="['', ...featureChoices.sort()]"
+            :items="['', ...featureChoices.toSorted()]"
             :label="$gettext(parameters[15].name)"
             :hint="showHint? $gettext(parameters[15].hint): ''"
             :persistent-hint="showHint"
@@ -523,7 +523,6 @@ function cancel () {
   z-index: 2;
   position: absolute;
 }
-
 .gradient-preview {
   width: 8rem;
   white-space: nowrap;

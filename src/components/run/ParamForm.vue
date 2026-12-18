@@ -8,6 +8,9 @@ import { CategoryParam, SingleParam } from '@src/types/typesStore'
 
 import ParamInput from './ParamInput.vue'
 import MenuSelector from '../utils/MenuSelector.vue'
+import NewParamDialog from './NewParamDialog.vue'
+import PromiseDialog from '../utils/PromiseDialog.vue'
+import TooltipButton from '../utils/TooltipButton.vue'
 const { $gettext } = useGettext()
 const runStore = useRunStore()
 const userStore = useUserStore()
@@ -16,23 +19,21 @@ const modelIsLoaded = computed(() => userStore.model !== null)
 const parameters = computed(() => runStore.filteredParameters)
 const info = computed(() => runStore.selectedInfo)
 
-function reset () {
-  runStore.resetParameters()
+const resetDialog = ref()
+async function reset () {
+  const resp = await resetDialog.value.openDialog()
+  if (resp) runStore.resetParameters()
 }
 
 // resizable div
 
-import { useResize } from '@src/composables/useResize'
-const { panelHeight: height, panelDiv: resizableDiv, startResize } = useResize(0, 50, 50)
+import { useResize } from '@src/composables/useResize.ts'
+const show = ref(true)
+const resizableDiv = ref()
+const { startResize, size: height } = useResize(resizableDiv, show, ref(50), ref(100), 'row')
 
 onMounted(() => {
-  if (resizableDiv.value) {
-    const windowHeight = (window.innerHeight)
-    const scrollHeight = resizableDiv.value.scrollHeight
-    const ratio = scrollHeight / windowHeight
-    // try to fit all content. if larger tha 25% of window, set to 25% of window
-    height.value = ratio > 0.25 ? 0.25 * windowHeight : scrollHeight
-  }
+  height.value = 90 //  init to 90%
 })
 
 // panel. show 10 param on mounted
@@ -134,130 +135,168 @@ function addItem(group: CategoryParam, item: SingleParam) {
   }
 }
 
-function deleteItem(group: CategoryParam, item: SingleParam) {
-  group.params = group.params.filter(el => el !== item)
+function deleteParam(category: string, name: string) {
+  // delete param withh all its variant
+  runStore.deleteParameter(category, name)
 }
+
+// for new Field
+
+function addParam(newParam: SingleParam, newCategory: string) {
+  runStore.addParameter(newParam, newCategory)
+}
+const categories = computed(() => parameters.value.map(el => el.category))
+const namesMap = computed(() => new Map(parameters.value.map(el => [el.category, el.params.map(p => p.name)])))
+
+const showNewParamForm = ref(false)
 
 </script>
 <template>
+  <NewParamDialog
+    v-if="showNewParamForm"
+    v-model="showNewParamForm"
+    :categories="categories"
+    :names-map="namesMap"
+    @add="addParam"
+  />
   <v-card
     class="card"
   >
     <v-card-title class="subtitle">
-      {{ $gettext('Scenario Settings') }}
+      <span>
+        {{ $gettext('Scenario Settings') }}
+      </span>
+      <TooltipButton
+        v-if="showEdit"
+        variant="flat"
+        color="primary"
+        size="small"
+        icon="fas fa-plus"
+        :tooltip="$gettext('Add a new parameter')"
+        @click.stop="showNewParamForm = true"
+      />
     </v-card-title>
     <div
-      v-show="info"
       ref="resizableDiv"
-      class="info-div"
-      :style="{ height: height + 'px' }"
+      class="test"
     >
-      {{ info }}
-    </div>
-    <div
-      v-show="info"
-      class="drag-handle"
-      @mousedown="startResize"
-    />
-    <p v-if="parameters.length === 0">
-      {{ $gettext('No parameters') }}
-    </p>
-    <div class="expansion">
-      <v-form
-        ref="form"
-        validate-on="lazy"
+      <div
+        v-show="info"
+        class="info-div"
+        :style="{ flexBasis: (100-height) + '%' }"
       >
-        <v-expansion-panels
-          v-model="panels"
-          multiple
+        {{ info }}
+      </div>
+      <div
+        v-show="info"
+        class="drag-handle"
+        @mousedown="startResize"
+      />
+      <p v-if="parameters.length === 0">
+        {{ $gettext('No parameters') }}
+      </p>
+      <div class="expansion">
+        <v-form
+          ref="form"
+          validate-on="lazy"
         >
-          <v-expansion-panel
-            v-for="(group, key) in parameters"
-            :key="key"
+          <v-expansion-panels
+            v-model="panels"
+            multiple
           >
-            <v-expansion-panel-title class="categorie">
-              {{ group.category }}
-            </v-expansion-panel-title>
-            <v-expansion-panel-text
-              style="background-color:rgb(var(--v-theme-lightgrey));"
+            <v-expansion-panel
+              v-for="(group, key) in parameters"
+              :key="key"
+              class="categorie"
             >
-              <div v-show="panels.includes(key)">
-                <div
-                  v-if="group.info"
-                  class="categorie-info"
-                >
-                  {{ group.info }}
+              <template v-slot:title>
+                <div class="title">
+                  {{ group.category }}
                 </div>
-                <li
-                  v-for="(item, itemKey) in group.params"
-                  :key="itemKey"
-                  class="param-list"
-                >
-                  <ParamInput
-                    :item="item"
-                  >
-                    <template
-                      v-if="showEdit && variants"
-                      v-slot:prepend
-                    >
-                      <MenuSelector
-                        v-if="isVariant(item)"
-                        :items="getVariantsChoices(group,item)"
-                        size="small"
-                        :model-value="getItemVariant(item)"
-                        @update:model-value="(v)=>changeItemVariant(v, item)"
-                      />
-                      <v-btn
-                        v-else
-                        variant="tonal"
-                        size="small"
-                        :disabled="getVariantsChoices(group,item).length==0"
-                        icon="fas fa-plus"
-                        @click="addItem(group, item)"
-                      />
-                    </template>
-                    <template
-                      v-if="showEdit && isVariant(item)"
-                      v-slot:append
-                    >
-                      <v-btn
-                        variant="text"
-                        color="error"
-                        size="small"
-                        icon="fas fa-trash"
-                        @click="deleteItem(group, item)"
-                      />
-                    </template>
-                  </ParamInput>
+              </template>
 
-                  <v-fade-transition>
-                    <div
-                      v-if="showHint"
-                      class="custom-hint"
+              <v-expansion-panel-text
+                style="background-color:rgb(var(--v-theme-lightgrey));"
+              >
+                <div v-show="panels.includes(key)">
+                  <div
+                    v-if="group.info"
+                    class="categorie-info"
+                  >
+                    {{ group.info }}
+                  </div>
+                  <li
+                    v-for="(item, itemKey) in group.params"
+                    :key="itemKey"
+                    class="param-list"
+                  >
+                    <ParamInput
+                      :item="item"
                     >
-                      <div
-                        v-if="!editHint"
-                        @dblclick="dblclick(key, itemKey)"
+                      <template
+                        v-if="showEdit && variants"
+                        v-slot:prepend
                       >
-                        {{ item.hint }}
+                        <MenuSelector
+                          v-if="isVariant(item)"
+                          :items="getVariantsChoices(group,item)"
+                          size="small"
+                          :model-value="getItemVariant(item)"
+                          @update:model-value="(v)=>changeItemVariant(v, item)"
+                        />
+                        <v-btn
+                          v-else
+                          variant="tonal"
+                          size="small"
+                          :disabled="getVariantsChoices(group,item).length==0"
+                          icon="fas fa-plus"
+                          @click="addItem(group, item)"
+                        />
+                      </template>
+                      <template
+                        v-if="showEdit"
+                        v-slot:append
+                      >
+                        <v-btn
+                          variant="text"
+                          color="error"
+                          size="small"
+                          icon="fas fa-trash"
+                          @click="deleteParam(group.category, item.name)"
+                        />
+                      </template>
+                    </ParamInput>
+
+                    <v-fade-transition>
+                      <div
+                        v-if="showHint"
+                        class="custom-hint"
+                      >
+                        <div
+                          v-if="!editHint"
+                          @dblclick="dblclick(key, itemKey)"
+                        >
+                          {{ item.hint }}
+                        </div>
+                        <textarea
+                          v-else
+                          :ref="el => setHintRef(el, key, itemKey)"
+                          v-model="item.hint"
+                          rows="1"
+                          class="edition"
+                          @keydown.enter="editHint=false"
+                        />
                       </div>
-                      <textarea
-                        v-else
-                        :ref="el => setHintRef(el, key, itemKey)"
-                        v-model="item.hint"
-                        rows="1"
-                        class="edition"
-                        @keydown.enter="editHint=false"
-                      />
-                    </div>
-                  </v-fade-transition>
-                </li>
-              </div>
-            </v-expansion-panel-text>
-          </v-expansion-panel>
-        </v-expansion-panels>
-      </v-form>
+                    </v-fade-transition>
+                  </li>
+                </div>
+              </v-expansion-panel-text>
+            </v-expansion-panel>
+          </v-expansion-panels>
+        </v-form>
+      </div>
     </div>
+
     <v-card-actions>
       <v-btn
         v-show="modelIsLoaded"
@@ -269,7 +308,6 @@ function deleteItem(group: CategoryParam, item: SingleParam) {
 
       <v-spacer />
       <v-btn
-        v-if="variants"
         prepend-icon="fas fa-plus"
         variant="text"
         :active="showEdit"
@@ -291,6 +329,11 @@ function deleteItem(group: CategoryParam, item: SingleParam) {
       />
     </v-card-actions>
   </v-card>
+  <PromiseDialog
+    ref="resetDialog"
+    :title="$gettext('Reset parameters?')"
+    :subtitle="$gettext('this will reset all parameters to the last saved version. new parameters will be lost')"
+  />
 </template>
 <style lang="scss" scoped>
 // card style come from parent component.
@@ -310,7 +353,6 @@ function deleteItem(group: CategoryParam, item: SingleParam) {
   overflow-y: auto;
   padding: 1rem;
   margin-bottom:0
-
 }
 .drag-handle {
   height: 5px;
@@ -321,14 +363,20 @@ function deleteItem(group: CategoryParam, item: SingleParam) {
 .subtitle {
   font-size: 2em;
   font-weight: bold;
+  align-items: center;
+  justify-content: space-between;
+  display:flex
 }
 .v-form {
   max-height: 80%;
 }
 .categorie {
-  font-size: 1.5em;
-  font-weight: bold;
   background: rgb(var(--v-theme-mediumgrey)) ;
+}
+.title {
+  margin-bottom:auto;
+  font-size: 1.6em;
+  font-weight: bold;
 }
 .categorie-info{
   padding-bottom: 1rem;
@@ -354,5 +402,11 @@ function deleteItem(group: CategoryParam, item: SingleParam) {
   .categorie {
     font-size: 1em;
   }
+}
+
+.test{
+  display:flex;
+  flex-direction: column;
+  height: 100%;
 }
 </style>

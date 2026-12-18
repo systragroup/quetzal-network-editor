@@ -152,7 +152,7 @@ async function deleteButton (group: string, message: string) {
         <div :style="{'padding-top': '0.5rem'}">
           <v-select
             v-model="vmodelSelectedFilter"
-            :items="attributesList.sort()"
+            :items="attributesList.toSorted()"
             prepend-inner-icon="fas fa-filter"
             :label="$gettext('filter')"
             variant="outlined"
@@ -289,9 +289,6 @@ transition:0.3s
   justify-content: space-between;
   height: 100%;
   overflow: auto;
-}
-.v-list__tile {
-  padding: 0
 }
 .left-panel-toggle-btn {
   left: 100%;

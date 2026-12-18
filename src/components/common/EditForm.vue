@@ -1,39 +1,41 @@
 <script setup lang="ts">
 import { useGettext } from 'vue3-gettext'
 const { $gettext } = useGettext()
-import { toRefs, ref, computed } from 'vue'
-import { GroupForm } from '@src/types/components'
-import ColorPicker from '../utils/ColorPicker.vue'
+import { toRefs, ref } from 'vue'
+import { GroupForm, Rule } from '@src/types/components'
 import { AttributeTypes, AttributeUnits } from '@src/types/typesStore'
 import MenuSelector from '../utils/MenuSelector.vue'
 import NumberInput from './NumberInput.vue'
 import BooleanInput from './BooleanInput.vue'
+import { getPropertyName, hasCalculator } from '@src/utils/form.ts'
+import ColorInput from './ColorInput.vue'
+
 interface Props {
   hints: Record<string, string>
-  units?: Record<string, AttributeUnits | undefined>
-  displayUnits?: Record<string, AttributeUnits | undefined>
+  displayUnits?: Record<string, AttributeUnits>
+  units?: Record<string, AttributeUnits>
   types?: Record<string, AttributeTypes >
   attributesChoices?: Record<string, any[]>
+  showDeleteOption?: boolean
+  showHint?: boolean
   attributeNonDeletable: string[]
-  rules: any
-  showDeleteOption: boolean
-  showHint: boolean
+  rules: Record<string, Rule[]>
 }
 
 // Define props with default values
 const props = withDefaults(defineProps<Props>(), {
   hints: () => ({} as Record<string, string>),
-  units: () => ({} as Record<string, AttributeUnits>),
   displayUnits: () => ({} as Record<string, AttributeUnits>),
+  units: () => ({} as Record<string, AttributeUnits>),
   types: () => ({} as Record<string, AttributeTypes>),
   attributesChoices: () => ({} as Record<string, any[]>),
-  rules: () => {},
+  rules: () => ({} as Record<string, Rule[]>),
   attributeNonDeletable: () => [],
-  showHint: false,
-  showDeleteOption: false,
+  showHint: () => false,
+  showDeleteOption: () => false,
 })
-const { hints, types, units, displayUnits, rules, showHint, showDeleteOption, attributesChoices } = toRefs(props)
-const editorForm = defineModel<GroupForm>('editorForm', { default: {} })
+const { hints, types, displayUnits, rules, showHint, showDeleteOption, attributesChoices } = toRefs(props)
+const editorForm = defineModel<GroupForm>('editorForm', { default: () => ({}) })
 const emits = defineEmits(['change', 'deleteField'])
 function change(key: string) {
   emits('change', key)
@@ -56,36 +58,6 @@ async function validate() {
   }
 }
 
-const orderedForm = computed (() => {
-  // order editor Form in alphatical order
-  let form = editorForm.value
-  // order keys in alphabetical order, and with disabled last
-  const keys = Object.keys(form).filter(key => !form[key].disabled).sort()
-  keys.push(...Object.keys(form).filter(key => form[key].disabled).sort())
-  const ordered = keys.reduce(
-    (obj: Record<string, any>, key: string) => {
-      obj[key] = form[key]
-      return obj
-    },
-    {},
-  )
-  return ordered
-})
-
-function getPropertyName(key: string): string {
-  // time, time#AM, time_r, time#AM_r
-  // return time
-  return key.split('#')[0].split('_r')[0]
-}
-
-function hasCalculator(key: string) {
-  const name = getPropertyName(key)
-  if (['length', 'speed', 'time'].includes(name))
-    return true
-  else
-    return false
-}
-
 defineExpose({
   validate,
 })
@@ -93,6 +65,7 @@ defineExpose({
 function componentType(type: AttributeTypes) {
   if (type === 'Number') return NumberInput
   if (type === 'Boolean') return BooleanInput
+  if (type === 'Color') return ColorInput
   else return 'v-text-field'
 }
 
@@ -108,45 +81,36 @@ function componentType(type: AttributeTypes) {
     >
       <div class="form-grid">
         <div
-          v-for="(item, key) in orderedForm"
+          v-for="(item, key) in editorForm"
           :key="key"
           class="form"
           :class="!item.grouped ? 'full-width' : ''"
         >
           <slot
+            :key="key"
             name="item"
-            :item="{item:item,key:key}"
+            :item="item"
           />
           <component
             :is="componentType(types[key])"
             v-if="item.show"
             v-model="item.value"
-            control-variant="stacked"
             :hint="showHint? hints[key]: ''"
             :persistent-hint="showHint"
             :placeholder="item.placeholder? $gettext('multiple Values'):''"
             :persistent-placeholder=" item.placeholder? true: false"
             :variant="item.disabled? 'underlined': 'filled'"
             :disabled="item.disabled"
-            :units="units[getPropertyName(key)]"
+            :base-units="units[getPropertyName(key)]"
             :display-units="displayUnits[getPropertyName(key)]"
-            :suffix="units[getPropertyName(key)]"
-            :rules="rules[key]"
-            :precision="null"
+            :suffix="displayUnits[getPropertyName(key)]"
+            :rules="item.disabled?[]: rules[key]"
             :prepend-inner-icon="hasCalculator(key) ? 'fas fa-calculator' : '' "
             :label="String(key)"
             @update:model-value="change(key)"
           >
             <template
-              v-if="key==='route_color'"
-              v-slot:append-inner
-            >
-              <color-picker
-                v-model:pcolor="item.value"
-              />
-            </template>
-            <template
-              v-else-if="Object.keys(attributesChoices).includes(key)"
+              v-if="Object.keys(attributesChoices).includes(key)"
               v-slot:append-inner
             >
               <MenuSelector
@@ -156,7 +120,18 @@ function componentType(type: AttributeTypes) {
               />
             </template>
             <template
-              v-if="showDeleteOption"
+              v-if="$slots.prepend"
+              v-slot:prepend
+            >
+              <slot
+                :key="key"
+                name="prepend"
+                :disabled="true"
+                :item="item"
+              />
+            </template>
+            <template
+              v-else-if="showDeleteOption"
               v-slot:prepend
             >
               <v-btn
@@ -168,6 +143,16 @@ function componentType(type: AttributeTypes) {
                 @click="()=>deleteField(key)"
               />
             </template>
+            <template
+              v-if="$slots.append"
+              v-slot:append
+            >
+              <slot
+                :key="key"
+                name="append"
+                :item="item"
+              />
+            </template>
           </component>
         </div>
         <slot />
@@ -176,6 +161,9 @@ function componentType(type: AttributeTypes) {
   </div>
 </template>
 <style lang="scss" scoped>
+// .disabled{
+//   opacity: var(--v-disabled-opacity);
+// }
 .box{
   max-height:100%;
   box-shadow: none;
@@ -192,7 +180,6 @@ function componentType(type: AttributeTypes) {
 .full-width {
   grid-column: 1 / -1;
 }
-
 .shake {
   animation: shake 0.5s cubic-bezier(.36,.07,.19,.97) both;
   transform: translate3d(0, 0, 0);

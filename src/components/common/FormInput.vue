@@ -2,11 +2,12 @@
 
 import { toRefs } from 'vue'
 import { getRules } from '@src/utils/form'
-import { FormType, VariantFormData } from '@src/types/components'
+import { FormData, FormType } from '@src/types/components'
 
 interface Props {
-  item: VariantFormData
+  item: FormData
   showHint: boolean
+  prefix?: string
 }
 
 // Define props with default values
@@ -18,7 +19,7 @@ const { item, showHint } = toRefs(props)
 
 const emits = defineEmits(['change'])
 
-function change(item: VariantFormData) {
+function change(item: FormData) {
   emits('change', item)
 }
 
@@ -30,6 +31,8 @@ function typeMap(type: FormType) {
       return 'v-switch'
     case 'select':
       return 'v-select'
+    case 'combo':
+      return 'v-combobox'
     default:
       return 'v-text-field'
   }
@@ -48,14 +51,17 @@ function typeMap(type: FormType) {
     :disabled="item.disabled"
     :color="item.type==='boolean'? 'primary': undefined"
     :precision="item.precision === undefined? null : item.precision"
+    :placeholder="item.placeholder"
+    :persistent-placeholder="item.placeholder"
     :suffix="item.units"
-    :prefix="item.variant"
+    :prefix="prefix"
     :items="item.items"
     :min="item.min"
     :max="item.max"
     :rules="getRules(item.rules)"
     :label="$gettext(item.label)"
     :multiple="item.multiple"
+    :chips="item.multiple"
     @update:model-value="change(item)"
   >
     <template

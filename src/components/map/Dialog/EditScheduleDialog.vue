@@ -11,6 +11,11 @@ import SimpleDialog from '@src/components/utils/SimpleDialog.vue'
 import { baseLineString, LineStringGeoJson } from '@src/types/geojson'
 import { TimeString } from '@src/types/components'
 import { SchedulePayload } from '@src/types/typesStore'
+import PromiseDialog from '@src/components/utils/PromiseDialog.vue'
+import { useGettext } from 'vue3-gettext'
+import NumberInput from '@src/components/common/NumberInput.vue'
+import MenuSelector from '@src/components/utils/MenuSelector.vue'
+const { $gettext } = useGettext()
 
 // Chart Dataset
 interface Data {
@@ -44,8 +49,14 @@ const links = ref<LineStringGeoJson>(baseLineString())
 const nodes = computed(() => linksStore.editorNodes)
 const tripKey = ref(0)
 const startTime = ref('08:00:00')
+const endTime = ref('09:00:00')
+const units = ref<'min' | 'sec' | 'hour'>('min')
+const headwayMinutes = ref(0)
+const newTripMethod = ref<'single' | 'multiple'>('single')
 
 const initialHash = ref()
+const label = ref('index')
+const datasets = ref<Dataset[]>([])
 
 function toSchedule(links: LineStringGeoJson) {
   let currentTime = hhmmssToSeconds(startTime.value)
@@ -57,19 +68,30 @@ function toSchedule(links: LineStringGeoJson) {
 }
 
 watch(showSchedule, (val) => {
-  if (val) { store.changeNotification({ text: '', autoClose: true })
-    links.value = cloneDeep(linksStore.editorLinks)
-    initialHash.value = hash(JSON.stringify(links.value))
-    tripKey.value = 0
-    if (!isScheduleTrip(links.value.features[0])) {
-      // arrivals are undefined. Probably a headway based trip
-      // Convert temporarely to schedule based trips
-      toSchedule(links.value)
-    }
-
-    buildChartDataset()
-  }
+  if (val) mount()
+  else unmount()
 })
+
+function mount() {
+  store.changeNotification({ text: '', autoClose: true })
+  links.value = cloneDeep(linksStore.editorLinks)
+  headwayMinutes.value = links.value.features[0].properties.headway / 60
+  initialHash.value = hash(JSON.stringify(links.value))
+  tripKey.value = 0
+  if (!isScheduleTrip(links.value.features[0])) {
+    // crete chedule based trips when arrivals is undefined
+    toSchedule(links.value)
+  }
+  buildChartDataset()
+}
+
+function unmount() {
+  datasets.value = []
+  tripKey.value = 0
+  startTime.value = '08:00:00'
+  initialHash.value = undefined
+  // label.value = 'index'
+}
 
 // Station Label
 const labelsChoices = computed(() => {
@@ -77,26 +99,44 @@ const labelsChoices = computed(() => {
     return Object.keys(nodes.value.features[0].properties)
   } else { return [] }
 })
-const label = ref('index')
 
 // List of Trip
 const listOfTrips = computed(() => {
-  const list = datasets.value.map(d => { return { title: d.data[0].x } })
-  return list
+  if (datasets.value.length === 0) return []
+  else return datasets.value.map(d => d.data[0].x)
 })
 
 // Create New Trip
-const showDialog = ref(false)
-function openCreateNewTripDialog() {
-  showDialog.value = true
+// const rules = ref([
+//   (val: string) => !listOfTrips.value.includes(val) || $gettext('departures time already used'),
+// ])
+const endTimeRules = ref([
+  (val: string) => (newTripMethod.value == 'single') || (hhmmssToSeconds(val) > hhmmssToSeconds(startTime.value))
+  || $gettext('end time must be bigger than start time'),
+])
+
+const newTripDialog = ref()
+async function openCreateNewTripDialog() {
+  startTime.value = datasets.value[tripKey.value].data[0].x
+  // max 23h59:59
+  const endtimeSec = Math.min(hhmmssToSeconds(startTime.value) + headwayMinutes.value * 60, 60 * 60 * 24 - 1)
+  endTime.value = secondsTohhmmss(endtimeSec)
+  const resp = await newTripDialog.value.openDialog()
+  if (resp) {
+    if (newTripMethod.value === 'single') {
+      const startTimeSecs = hhmmssToSeconds(startTime.value)
+      createNewTrip(startTimeSecs)
+    } else {
+      let currentTime = hhmmssToSeconds(startTime.value)
+      while (currentTime <= hhmmssToSeconds(endTime.value)) {
+        createNewTrip(currentTime)
+        currentTime += headwayMinutes.value * 60
+      }
+    }
+  }
 }
 
-function cancelNewTrip() {
-  showDialog.value = false
-  startTime.value = '08:00:00'
-}
-
-function findInsertIndex(arr: number[], num: number) {
+function _findInsertIndex(arr: number[], num: number) {
   // return index to insert
   // ex: arr = [8,10,12,16] & num = 9 => return 1. if smaller return 0 if larger return len(arr)
   const index = arr.findIndex(element => element >= num)
@@ -104,12 +144,11 @@ function findInsertIndex(arr: number[], num: number) {
   return index === -1 ? arr.length : index
 }
 
-function createNewTrip() {
-  showDialog.value = false
-  const departuresList = links.value.features[0].properties.departures.map((el: TimeString) => hhmmssToSeconds(el))
-  const startTimeSecs = hhmmssToSeconds(startTime.value)
+function createNewTrip(startTimeSecs: number) {
+  const departuresList: number[] = links.value.features[0].properties.departures.map((el: TimeString) => hhmmssToSeconds(el))
+  if (departuresList.includes(startTimeSecs)) return // skip already existing departures
   // get the position to append the new Ttrip (if we add 9h to [8h, 10h], we have [8h, 9h, 10h])
-  const index = findInsertIndex(departuresList, startTimeSecs)
+  const index = _findInsertIndex(departuresList, startTimeSecs)
 
   // Compute the time differencial between template trip departure and new start time
   const templateStartTime = hhmmssToSeconds(links.value.features[0].properties.departures[tripKey.value])
@@ -121,7 +160,7 @@ function createNewTrip() {
     let newArrival = hhmmssToSeconds(link.properties.arrivals[tripKey.value]) + timeDiff
     link.properties.arrivals.splice(index, 0, secondsTohhmmss(newArrival))
   })
-  startTime.value = '08:00:00'
+  tripKey.value = index
   buildChartDataset()
 }
 
@@ -137,6 +176,7 @@ function deleteTrip(val: number) {
 
 // Checks on Schedule
 const formErrorKey = computed(() => {
+  if (datasets.value.length === 0) return []
   const timeData = datasets.value[tripKey.value].data.map(d => d.x)
   let scheduleErrorKey = []
   for (let i = 0; i < timeData.length - 1; i++) {
@@ -167,12 +207,13 @@ function applyChanges() {
 
 function saveAndQuit() {
   applyChanges()
+  startTime.value = '08:00:00'
   emit('applyAction')
 }
 
 function ConvertToFrequencyTrip() {
-  linksStore.deleteEditorLinksPropertie({ name: 'departures' })
-  linksStore.deleteEditorLinksPropertie({ name: 'arrivals' })
+  linksStore.deleteEditorLinksPropertie('departures')
+  linksStore.deleteEditorLinksPropertie('arrivals')
   emit('applyAction')
   // return to a frequency base trip.
 }
@@ -180,8 +221,6 @@ function ConvertToFrequencyTrip() {
 function cancel() {
   emit('cancelAction')
 }
-
-const datasets = ref<Dataset[]>([])
 
 function buildChartDataset() {
   let stackedData: StackedData[] = []
@@ -195,7 +234,7 @@ function buildChartDataset() {
       y: f.properties.b,
     })
   })
-  let datas = []
+  let datas: Dataset[] = []
   for (let i = 0; i < stackedData[0].x.length; i++) {
     // Node
     let pointRadius = Array(stackedData.length).fill(4)
@@ -303,6 +342,9 @@ function handleSimpleDialog(event: boolean) {
         >
           {{ $gettext("Edit Properties") }}
         </v-btn>
+        <span class="title">
+          {{ linksStore.editorTrip }}
+        </span>
       </v-card-title>
 
       <v-divider />
@@ -311,7 +353,7 @@ function handleSimpleDialog(event: boolean) {
           <v-col cols="2">
             <v-select
               v-model="label"
-              :items="labelsChoices.sort()"
+              :items="labelsChoices.toSorted()"
               prepend-inner-icon="fas fa-tag"
               density="compact"
               variant="outlined"
@@ -341,7 +383,7 @@ function handleSimpleDialog(event: boolean) {
                   @mouseleave="onMouseLeaveTripList"
                 >
                   <v-list-item-title>
-                    {{ item.title }}
+                    {{ item }}
                   </v-list-item-title>
                   <template v-slot:append>
                     <v-btn
@@ -420,43 +462,110 @@ function handleSimpleDialog(event: boolean) {
             </v-form>
           </v-col>
         </v-row>
-        <v-dialog
-          v-model="showDialog"
-          max-width="20rem"
-          persistent
+        <PromiseDialog
+          ref="newTripDialog"
+          confirm-color="success"
+          :max-width="800"
+          :title="$gettext('Create New Trip')"
         >
-          <v-card>
-            <v-card-text>
-              <h4>Create New Trip</h4>
-            </v-card-text>
-            <v-card-text>
-              <v-text-field
-                v-model="startTime"
-                :label="$gettext('Start Time')"
-                type="time"
-                step="1"
-              />
-            </v-card-text>
-            <v-card-actions>
-              <v-spacer />
-              <v-btn
-                color="grey"
-                variant="text"
-                @click="cancelNewTrip"
+          <div class="content">
+            <v-radio-group v-model="newTripMethod">
+              <div
+                class="optionContainer"
+                :class="{ selected: newTripMethod === 'single' }"
+                @click="newTripMethod='single'"
               >
-                {{ $gettext("Cancel") }}
-              </v-btn>
+                <v-radio
+                  color="primary"
+                  value="single"
+                >
+                  <template #label>
+                    <h2>
+                      Single Trip
+                    </h2>
+                  </template>
+                </v-radio>
+                <div class="input">
+                  <p class="text-caption">
+                    Create one trip with a start time.
+                  </p>
 
-              <v-btn
-                color="green-darken-1"
-                variant="text"
-                @click="createNewTrip"
+                  <v-text-field
+                    v-model="startTime"
+                    variant="underlined"
+                    width="30%"
+                    autofocus
+                    :label="$gettext('Start Time')"
+                    type="time"
+                    step="1"
+                    :disabled="newTripMethod !== 'single'"
+                    @keydown.enter="newTripDialog.confirm"
+                  />
+                </div>
+              </div>
+              <div
+                class="optionContainer"
+                :class="{ selected: newTripMethod === 'multiple' }"
+                @click="newTripMethod='multiple'"
               >
-                {{ $gettext("Save") }}
-              </v-btn>
-            </v-card-actions>
-          </v-card>
-        </v-dialog>
+                <v-radio
+                  color="primary"
+                  value="multiple"
+                >
+                  <template #label>
+                    <h2>
+                      Multiple Trips
+                    </h2>
+                  </template>
+                </v-radio>
+                <div class="input">
+                  <p class="text-caption">
+                    Create several trips over a time range, with a specified headway
+                  </p>
+                  <div class="row">
+                    <v-text-field
+                      v-model="startTime"
+                      variant="underlined"
+                      autofocus
+                      :label="$gettext('Start Time')"
+                      type="time"
+                      step="1"
+                      :disabled="newTripMethod !== 'multiple'"
+                      @keydown.enter="newTripDialog.confirm"
+                    />
+                    <v-text-field
+                      v-model="endTime"
+                      variant="underlined"
+                      autofocus
+                      :rules="endTimeRules"
+                      :label="$gettext('End Time')"
+                      type="time"
+                      step="1"
+                      :disabled="newTripMethod !== 'multiple'"
+                      @keydown.enter="newTripDialog.confirm"
+                    />
+                    <NumberInput
+                      v-model="headwayMinutes"
+                      label="headway"
+                      :precision="2"
+                      base-units="min"
+                      :display-units="units"
+                      :disabled="newTripMethod !== 'multiple'"
+                    >
+                      <template #append>
+                        <MenuSelector
+                          v-model="units"
+                          :items="['sec','min','hour']"
+                          size="small"
+                        />
+                      </template>
+                    </NumberInput>
+                  </div>
+                </div>
+              </div>
+            </v-radio-group>
+          </div>
+        </PromiseDialog>
       </v-card-text>
       <v-divider />
       <v-card-actions>
@@ -491,18 +600,19 @@ function handleSimpleDialog(event: boolean) {
   <SimpleDialog
     v-model="showSaveDialog"
     :title="$gettext('Save Changes?')"
-    body=""
     confirm-color="primary"
     :confirm-button="$gettext('Yes')"
     :cancel-button="$gettext('No')"
     @confirm="handleSimpleDialog(true)"
     @cancel="handleSimpleDialog(false)"
   >
-    <v-btn
-      @click="showSaveDialog=false"
-    >
-      {{ $gettext('Cancel') }}
-    </v-btn>
+    <template #action>
+      <v-btn
+        @click="showSaveDialog=false"
+      >
+        {{ $gettext('Cancel') }}
+      </v-btn>
+    </template>
   </SimpleDialog>
 </template>
 
@@ -511,5 +621,33 @@ function handleSimpleDialog(event: boolean) {
   padding: 1.2rem;
   align-items: center;
   justify-content: space-between;
+}
+.title{
+  padding: 1rem;
+}
+.content{
+  display: flex;
+  width: 100%;
+}
+.button-label{
+  font-weight:bold;
+  font-size: larger;
+}
+.optionContainer{
+  border: 1px solid rgba(var(--v-theme-black),0.5);
+  border-radius: 5px;
+  margin-bottom:0.5rem;
+}.selected {
+  border: 1px solid rgb(var(--v-theme-primary));
+  background: rgba(var(--v-theme-primary), 0.1);
+}
+
+.input{
+  margin-left: 2.5rem;
+  margin-right: 1rem;
+}
+.row{
+  display: flex;
+  gap:1rem;
 }
 </style>

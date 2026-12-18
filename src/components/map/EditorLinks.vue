@@ -34,26 +34,25 @@ const { map } = toRefs(props)
 const store = useIndexStore()
 
 const linksStore = useLinksStore()
-const editorLinks = computed(() => { return linksStore.editorLinks })
-const editorNodes = computed(() => { return linksStore.editorNodes })
+const editorLinks = computed(() => linksStore.editorLinks)
+const editorNodes = computed(() => linksStore.editorNodes)
 
-const stickyMode = computed(() => { return store.stickyMode })
-const showedTrips = computed(() => { return linksStore.selectedTrips })
+const stickyMode = computed(() => linksStore.stickyMode)
+const showedTrips = computed(() => linksStore.selectedTrips)
 
-const visibleNodes = computed(() => { return stickyMode.value ? linksStore.visibleNodes : basePoint() })
+const visibleNodes = computed(() => stickyMode.value ? linksStore.visibleNodes : basePoint())
 
 onMounted(() => setSourceData('stickyNodes', visibleNodes.value))
 watch(stickyMode, () => setSourceData('stickyNodes', visibleNodes.value))
 watch(showedTrips, () => setSourceData('stickyNodes', visibleNodes.value))
 
-const anchorMode = computed(() => { return store.anchorMode })
-const routingMode = computed(() => { return store.routingMode })
+const anchorMode = computed(() => store.anchorMode)
+const routingMode = computed(() => linksStore.routingMode)
 
-import { useRouting } from '@src/utils/routing/routing.js'
+import { useRouting } from '@src/utils/routing/routing.ts'
 import { cloneDeep } from 'lodash'
-import PromiseDialog from '../utils/PromiseDialog.vue'
 import EditorLinksDraw from './EditorLinksDraw.vue'
-const { routeLink } = useRouting()
+const { routeLinks } = useRouting()
 const routeAnchorMode = computed(() => anchorMode.value && routingMode.value)
 const routeAnchorLine = computed(() => routeAnchorMode.value ? linksStore.routeAnchorLine : baseLineString())
 
@@ -66,8 +65,6 @@ const anchorNodes = computed(() => {
     return basePoint()
   }
 })
-
-const stickyDialog = ref()
 
 // TODO: updateLink like roadLinks
 watch(editorLinks, (links) => {
@@ -148,6 +145,12 @@ function selectClick (event: CustomMapEvent) {
       lngLat: event.mapboxEvent.lngLat,
       nodeType: type,
     })
+    if (routingMode.value && type === 'editorNodes') {
+      const link1 = selectedFeature.value.properties.index
+      const nodeIndex = editorLinks.value.features.filter(link => link.properties.index === link1)[0].properties.b
+      const link2 = editorLinks.value.features.filter(link => link.properties.a === nodeIndex)[0].properties.index
+      routeLinks([link1, link2])
+    }
   }
 }
 
@@ -198,7 +201,7 @@ function contextMenuAnchor() {
     }
     if (routingMode.value) {
       const modLink = linksStore.deleteRoutingAnchorNode(payload)
-      routeLink(modLink)
+      routeLinks([modLink.properties.index])
       // TODO: routeLink to return modeLink and not commit. commit action externally (route,unroute...)
       // commitChanges({ name: 'delete Routing Anchor', updateLinks: [link] })
     } else {
@@ -228,7 +231,7 @@ function actionClick (event: ActionClick) {
       break
     case 'Delete Stop':
       const modLink = linksStore.deleteNode({ selectedNode: selectedNode })
-      if (store.routingMode && modLink) { routeLink(modLink) }
+      if (routingMode.value && modLink) { routeLinks([modLink.properties.index]) }
       break
     case 'Edit Node Info':
       const selectedIndex = selectedNode.properties.index
@@ -344,16 +347,17 @@ function moveNode (event: CustomMapEvent) {
   const nodeIndex = selectedFeature.value.properties.index
   const first = cloneDeep(editorLinks.value.features.filter(link => link.properties.b === nodeIndex)[0])
   const last = cloneDeep(editorLinks.value.features.filter(link => link.properties.a === nodeIndex)[0])
-  let geometry = []
+  let geometry: number[][] = []
   if (first && last) {
     geometry = [...first.geometry.coordinates.slice(-2), last.geometry.coordinates[1]]
   } else if (first) {
     geometry = [...first.geometry.coordinates.slice(-2)]
-  } else {
+  } else if (last) {
     geometry = [...last.geometry.coordinates.slice(0, 2).toReversed()]
+  } else { // first point. no linestring to copy
+    const mousePosition = Object.values(event.mapboxEvent.lngLat)
+    geometry = [mousePosition, mousePosition]
   }
-  // eslint-disable-next-line max-len
-  // const geometry = [...first.geometry.coordinates.slice(-2), last.geometry.coordinates[1]]
   movingLine.value.features = [createLinestringFeature(geometry)]
   startMoving(event)
   // get position
@@ -372,32 +376,29 @@ function onMove (event: MapMouseEvent) {
 }
 
 async function stopMovingNode () {
-  if (isMoving.value) { // only move node is we moved
-    const selected = selectedFeature.value! as PointFeatures
-    let modifiedLinks: LineStringFeatures[] = []
-    // if sticky. replace node with existing one
+  if (!isMoving.value) return // only move node is we moved
+  const selected = selectedFeature.value! as PointFeatures
+  let modifiedLinks: LineStringFeatures[] = []
+  // if sticky. replace node with existing one
 
-    if (stickyStateId.value) {
-      const stickyNodeId = cloneDeep(stickyStateId.value.featureId)
-      const nodesList = new Set(editorNodes.value.features.map(node => node.properties.index))
-      if (!nodesList.has(stickyNodeId)) {
-        const resp = await stickyDialog.value.openDialog(
-          $gettext('Replace %{node} with %{b}?', { node: selected.properties.index, b: stickyNodeId }))
-        if (resp) {
-          modifiedLinks = linksStore.applyStickyNode({ selectedNode: selected, stickyNodeId: stickyNodeId })
-        }
-      } else {
-        store.changeNotification(
-          { text: $gettext('Node already in use by the trip. Cannot replace'), autoClose: true, color: 'error' })
-      }
-    } else { //  just move the node (not sticky)
-      const geom = movingLine.value.features[0].geometry.coordinates[1]
-      modifiedLinks = linksStore.moveNode({ selectedNode: selected, lngLat: toRaw(geom) })
+  if (stickyStateId.value) {
+    const stickyNodeId = cloneDeep(stickyStateId.value.featureId)
+    const nodesList = new Set(editorNodes.value.features.map(node => node.properties.index))
+    if (!nodesList.has(stickyNodeId)) {
+      modifiedLinks = linksStore.applyStickyNode({ selectedNode: selected, stickyNodeId: stickyNodeId })
+      store.changeNotification(
+        { text: $gettext('%{node} selected', { node: stickyNodeId }), autoClose: true, color: 'success' })
+    } else {
+      store.changeNotification(
+        { text: $gettext('%{node} already in the trip cannot use', { node: stickyNodeId }), autoClose: true, color: 'error' })
     }
+  } else { //  just move the node (not sticky)
+    const geom = movingLine.value.features[0].geometry.coordinates[1]
+    modifiedLinks = linksStore.moveNode({ selectedNode: selected, lngLat: toRaw(geom) })
+  }
 
-    if (routingMode.value) {
-      modifiedLinks.forEach(link => routeLink(link))
-    }
+  if (routingMode.value) {
+    routeLinks(modifiedLinks.map(el => el.properties.index))
   }
 
   stopMoving()
@@ -446,7 +447,7 @@ function stopMovingNodeAnchor () {
   const geom = movingLine.value.features[0].geometry.coordinates[index]
   const modifiedLinks = linksStore.moveAnchor({ selectedNode: selected, lngLat: toRaw(geom) })
 
-  if (routingMode.value) { routeLink(modifiedLinks) }
+  if (routingMode.value) { routeLinks([modifiedLinks.properties.index]) }
   stopMoving()
   map.value.off('mousemove', onMoveAnchor)
   map.value.off('mouseup', stopMovingNodeAnchor)
@@ -481,7 +482,7 @@ function stopMovingRouteAnchor () {
     const geom = movingLine.value.features[0].geometry.coordinates[index]
     const modifiedLinks = linksStore.moveRoutingAnchor({ selectedNode: selected, lngLat: toRaw(geom) })
 
-    routeLink(modifiedLinks)
+    routeLinks([modifiedLinks.properties.index])
   }
 
   stopMoving()
@@ -492,9 +493,6 @@ function stopMovingRouteAnchor () {
 </script>
 <template>
   <section>
-    <PromiseDialog
-      ref="stickyDialog"
-    />
     <EditorLinksDraw
       :map="map"
       :hovered-state-id="hoveredStateId"
